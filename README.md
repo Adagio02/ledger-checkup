@@ -80,7 +80,7 @@ The assistant knows which month you have open, so "walk me through closing Octob
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env          # optional: add LLM_API_KEY / APP_PASSWORD
+cp .env.example .env          # optional: add LLM_API_KEY / APP_PASSWORD / ALLOW_SIGNUP
 uvicorn app.main:app --reload
 # open http://localhost:8000 and click "Try it with sample data"
 pytest -q                     # 26 tests
@@ -133,7 +133,13 @@ cd ledger-checkup && git pull
 
 ## Security
 
-- Set `APP_PASSWORD` whenever the app is reachable from the internet (HTTP Basic auth on every route except `/health`).
+- **Business accounts.** Each business signs up with an email and password and only ever sees its own scans,
+  receipts and reports (every query is filtered by account). Passwords are hashed with scrypt; sessions are
+  random tokens in an HttpOnly, SameSite=Lax cookie, stored only as SHA-256 hashes. Wrong-password and sign-up
+  attempts are rate limited, and changes from other sites are refused.
+- `APP_PASSWORD` (HTTP Basic auth) guards the whole site until the first account exists. That first account becomes
+  the owner and takes over any scans saved before accounts existed. Set `ALLOW_SIGNUP=off` to close sign-ups.
+- Reset a forgotten password on the server: `docker compose exec app python -m app.reset_password email 'new password'`.
 - Uploaded books and the database stay on the server (`data/` is git-ignored).
 - Restrict `AllowedCidr` to your own IP for extra protection.
 

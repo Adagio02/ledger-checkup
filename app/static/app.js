@@ -15,9 +15,59 @@ const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v
 
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
+  if (res.status === 401) { location.href = "/login"; throw new Error("Please log in."); }
   const body = res.headers.get("content-type")?.includes("json") ? await res.json() : await res.text();
   if (!res.ok) throw new Error(body.detail || body || res.statusText);
   return body;
+}
+
+// ---------------------------------------------------------------- account
+const jsonOpts = (method, data) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+
+function showAccount(user) {
+  state.user = user;
+  $("#accountName").textContent = user.business;
+  $("#accountEmail").textContent = user.email;
+  const nameInput = document.querySelector("#uploadForm [name=name]");
+  if (nameInput && nameInput.value === "My business") nameInput.value = user.business;
+}
+
+function setupAccount() {
+  const dlg = $("#accountDialog");
+  const reset = () => { ["#businessMsg", "#passwordMsg", "#accountError"].forEach((s) => ($(s).textContent = "")); };
+  const fail = (err) => ($("#accountError").textContent = err.message);
+  $("#accountSettingsBtn").onclick = () => {
+    $("#accountMenu").open = false; reset();
+    $("#businessForm").business.value = state.user?.business || "";
+    dlg.showModal();
+  };
+  $("#accountCloseBtn").onclick = () => dlg.close();
+  $("#logoutBtn").onclick = async () => {
+    await fetch("/auth/logout", { method: "POST" });
+    location.href = "/login";
+  };
+  $("#businessForm").onsubmit = async (e) => {
+    e.preventDefault(); reset();
+    try {
+      const r = await api("/auth/account", jsonOpts("PUT", { business: e.target.business.value }));
+      showAccount(r.user); $("#businessMsg").textContent = "Saved.";
+    } catch (err) { fail(err); }
+  };
+  $("#passwordForm").onsubmit = async (e) => {
+    e.preventDefault(); reset();
+    try {
+      await api("/auth/password", jsonOpts("POST", { current: e.target.current.value, new: e.target.new.value }));
+      e.target.reset(); $("#passwordMsg").textContent = "Password changed. Other devices were logged out.";
+    } catch (err) { fail(err); }
+  };
+  $("#deleteForm").onsubmit = async (e) => {
+    e.preventDefault(); reset();
+    try {
+      await api("/auth/delete-account", jsonOpts("POST", { password: e.target.password.value }));
+      location.href = "/login";
+    } catch (err) { fail(err); }
+  };
+  document.addEventListener("click", (e) => { if (!e.target.closest("#accountMenu")) $("#accountMenu").open = false; });
 }
 
 // ---------------------------------------------------------------- navigation
@@ -562,6 +612,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   $("#chatForm").onsubmit = (e) => { e.preventDefault(); sendChat($("#chatInput").value); };
   document.querySelectorAll(".suggestions .chip").forEach((c) => (c.onclick = () => sendChat(c.textContent)));
+
+  setupAccount();
+  const status = await (await fetch("/auth/status")).json();
+  if (!status.user) { location.href = "/login"; return; }
+  showAccount(status.user);
 
   const scans = await loadScanList();
   const [hashId, hashTab] = location.hash.slice(1).split("/");

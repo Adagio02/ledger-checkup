@@ -51,7 +51,46 @@ def apply_fix(ds: Dataset, issue: Issue) -> str:
                 return f"Marked invoice {inv.number} paid on {inv.paid_date}"
         raise FixError(f"Invoice {p['invoice']} not found or already paid")
 
+    if fix.action == "add_receipt_to_ledger":
+        r = ds.find_receipt(p["receipt_id"])
+        if not r:
+            raise FixError(f"Receipt {p['receipt_id']} no longer exists")
+        new = Transaction(id=f"L-rcpt-{r.id}", date=r.date, description=r.vendor or "Receipt", amount=-abs(r.total),
+                          source="ledger", category=p.get("category") or r.category or "Uncategorized",
+                          account=receipt_account(r.payment))
+        if ds.find_txn(new.id):
+            raise FixError("This receipt is already in the ledger")
+        ds.ledger.append(new)
+        r.txn_id = new.id
+        return (f"Added ledger entry {new.id} from receipt {r.id} ({new.date}, {new.description}, "
+                f"{new.amount:.2f}, {new.category})")
+
+    if fix.action == "set_amount":
+        t = ds.find_txn(p["txn_id"])
+        if not t:
+            raise FixError(f"Transaction {p['txn_id']} no longer exists")
+        old, t.amount = t.amount, round(float(p["amount"]), 2)
+        if p.get("receipt_id") and (r := ds.find_receipt(p["receipt_id"])):
+            r.txn_id = t.id
+        return f"Changed amount of {t.id} ({t.description}) from {old:.2f} to {t.amount:.2f} to match the receipt"
+
+    if fix.action == "delete_receipt":
+        r = ds.find_receipt(p["receipt_id"])
+        if not r:
+            raise FixError(f"Receipt {p['receipt_id']} no longer exists")
+        ds.receipts.remove(r)
+        return f"Removed duplicate receipt {r.id} ({r.date}, {r.vendor}, {r.total:.2f})"
+
     raise FixError(f"Unknown fix action {fix.action}")
+
+
+def receipt_account(payment: str) -> str:
+    p = (payment or "").lower()
+    if "cash" in p:
+        return "Cash (receipt)"
+    if "personal" in p:
+        return "Owner paid, personal card (reimburse)"
+    return "Business card (receipt)"
 
 
 def now_iso() -> str:
@@ -73,6 +112,11 @@ def export_csv(ds: Dataset, kind: str, audit: list[dict] | None = None) -> str:
     if kind == "invoices":
         return _csv([i.to_dict() for i in ds.invoices],
                     ["number", "customer", "issue_date", "due_date", "amount", "status", "paid_date"])
+    if kind == "receipts":
+        from .receipts import match_receipts
+        matches = match_receipts(ds)
+        rows = [{**r.to_dict(), "matched_to": matches.get(r.id, "")} for r in sorted(ds.receipts, key=lambda r: r.date)]
+        return _csv(rows, ["id", "date", "vendor", "total", "tax", "category", "payment", "notes", "matched_to", "read_by"])
     if kind == "audit":
         return _csv(audit or [], ["time", "issue_id", "decision", "note"])
     raise FixError(f"Unknown export {kind}")

@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 from .models import Dataset, Fix, Invoice, Issue, Transaction
+from . import receipts as rc
 
 UNCATEGORIZED = {"", "uncategorized", "uncategorized expense", "uncategorized income",
                  "ask my accountant", "suspense", "misc", "miscellaneous", "other"}
@@ -71,7 +72,7 @@ def _category_history(txns: list[Transaction]) -> dict[str, Counter]:
 
 
 def as_of_date(ds: Dataset) -> date:
-    dates = [t.date for t in ds.bank + ds.ledger] + [i.issue_date for i in ds.invoices]
+    dates = [t.date for t in ds.bank + ds.ledger] + [i.issue_date for i in ds.invoices] + [r.date for r in ds.receipts]
     return max(dates) if dates else date.today()
 
 
@@ -110,11 +111,16 @@ def check_duplicates(ds: Dataset) -> list[Issue]:
 def check_uncategorized(ds: Dataset) -> list[Issue]:
     books = _books(ds)
     history = _category_history(books)
+    receipt_for = {txn: ds.find_receipt(rid) for rid, txn in rc.match_receipts(ds).items()} if ds.receipts else {}
     issues = []
     for t in books:
         if t.category.strip().lower() not in UNCATEGORIZED:
             continue
-        cat, why = suggest_category(t, history)
+        receipt = receipt_for.get(t.id)
+        if receipt and receipt.category.strip().lower() not in UNCATEGORIZED:
+            cat, why = receipt.category, f"the matching receipt from {receipt.vendor or 'this vendor'} is filed under it"
+        else:
+            cat, why = suggest_category(t, history)
         label = f"'{t.category}'" if t.category else "no category"
         fix = (Fix("set_category", f"Categorize as {cat}", {"txn_id": t.id, "category": cat})
                if cat else Fix("review", "Ask your bookkeeper which category fits", {"txn_id": t.id}))
@@ -191,6 +197,8 @@ def check_unreconciled(ds: Dataset) -> list[Issue]:
                     {"txn_id": b.id, "category": cat or "Uncategorized"}),
         ))
     for l in missing_in_bank:
+        if l.id.startswith("L-rcpt-") and re.search(r"cash|personal", l.account, re.I):
+            continue  # recorded from a cash or personal-card receipt, so it never goes through the bank
         recent = (last_bank - l.date).days <= 7
         issues.append(Issue(
             id="", check="unreconciled", severity="info" if recent else "serious",
@@ -332,8 +340,97 @@ def check_invoices(ds: Dataset) -> list[Issue]:
     return issues
 
 
+def check_receipts(ds: Dataset) -> list[Issue]:
+    """Compare the expense tracker with the books. Only runs once the owner has added receipts."""
+    if not ds.receipts:
+        return []
+    issues: list[Issue] = []
+    matches = rc.match_receipts(ds)
+    taken = set(matches.values())
+    has_ledger = bool(ds.ledger)
+
+    # Same receipt uploaded twice
+    seen: dict[tuple, str] = {}
+    duplicates: set[str] = set()
+    for r in sorted(ds.receipts, key=lambda r: r.created_at or r.id):
+        key = (r.date, round(r.total, 2), vendor_key(r.vendor))
+        if key in seen:
+            duplicates.add(r.id)
+            issues.append(Issue(
+                id="", check="receipt", severity="warning",
+                title=f"Same receipt added twice: {r.vendor or 'receipt'} ({_money(r.total)}, {r.date})",
+                explanation=("Two receipts have the same vendor, date and amount. Keeping both could make it "
+                             "look like you spent the money twice."),
+                amount_at_stake=r.total, records=[seen[key], r.id],
+                fix=Fix("delete_receipt", "Remove the second copy of the receipt",
+                        {"receipt_id": r.id, "kind": "duplicate_receipt"}),
+            ))
+        else:
+            seen[key] = r.id
+
+    # Receipts that are not in the books
+    for r in ds.receipts:
+        if r.id in matches or r.id in duplicates or not r.total:
+            continue
+        near = rc.near_match(ds, r, taken)
+        if near:
+            taken.add(near.id)
+            bank_agrees = any(abs(b.amount - near.amount) < 0.005 and abs((b.date - near.date).days) <= 4
+                              for b in ds.bank) if has_ledger else True
+            explanation = (f"Your receipt from {r.vendor} on {r.date} says {_money(r.total)}, but the books show "
+                           f"{_money(near.amount)} ('{near.description}' on {near.date}). ")
+            if bank_agrees:
+                explanation += ("The bank charge agrees with the books, so the difference is probably a tip, a "
+                                "split payment or a partial refund. Check the receipt and note the reason.")
+                fix = Fix("review", "Check the receipt and note why the amounts differ",
+                          {"receipt_id": r.id, "txn_id": near.id, "kind": "amount_mismatch"})
+            else:
+                explanation += "The books are probably wrong (a typo is the usual cause)."
+                fix = Fix("set_amount", f"Change the books entry to {_money(r.total)} to match the receipt",
+                          {"receipt_id": r.id, "txn_id": near.id, "amount": -r.total, "kind": "amount_mismatch"})
+            issues.append(Issue(
+                id="", check="receipt", severity="warning",
+                title=f"Receipt and books disagree: {r.vendor} ({_money(r.total)} vs {_money(near.amount)})",
+                explanation=explanation, amount_at_stake=round(abs(abs(near.amount) - r.total), 2),
+                records=[r.id, near.id], fix=fix,
+            ))
+            continue
+        paid = f" (paid by {r.payment.lower()})" if r.payment else ""
+        explanation = (f"You have a {_money(r.total)} receipt from {r.vendor or 'a vendor'} dated {r.date}{paid}, "
+                       f"but nothing in the books matches it. If it was paid in cash or on a personal card it is "
+                       f"still a business expense you can deduct, so it should be recorded.")
+        if has_ledger:
+            category = r.category or "Uncategorized"
+            fix = Fix("add_receipt_to_ledger", f"Record it in the ledger as {category}",
+                      {"receipt_id": r.id, "category": category, "kind": "unrecorded_receipt"})
+        else:
+            fix = Fix("review", "Find the payment, or record it in your accounting software",
+                      {"receipt_id": r.id, "kind": "unrecorded_receipt"})
+        issues.append(Issue(
+            id="", check="receipt", severity="serious" if r.total >= 500 else "warning",
+            title=f"Receipt not in your books: {r.vendor or 'receipt'} ({_money(r.total)}, {r.date})",
+            explanation=explanation, amount_at_stake=r.total, records=[r.id], fix=fix,
+        ))
+
+    # Expenses that need a receipt but don't have one
+    start = rc.tracking_start(ds)
+    for t in _books(ds):
+        if t.id in taken or not rc.needs_receipt(t) or (start and t.date < start):
+            continue
+        issues.append(Issue(
+            id="", check="receipt", severity="info",
+            title=f"Missing receipt: {t.description} ({_money(t.amount)}, {t.date})",
+            explanation=(f"No receipt is on file for this {_money(t.amount)} expense. The IRS expects a receipt "
+                         f"for business expenses of $75 or more (and for every hotel stay), so a missing one can "
+                         f"cost you the deduction in an audit."),
+            amount_at_stake=abs(t.amount), records=[t.id],
+            fix=Fix("review", "Snap or upload the receipt", {"txn_id": t.id, "kind": "missing_receipt"}),
+        ))
+    return issues
+
+
 CHECKS = [check_duplicates, check_uncategorized, check_miscategorized, check_unreconciled,
-          check_anomalies, check_invoices]
+          check_anomalies, check_invoices, check_receipts]
 
 SEVERITY_ORDER = {"critical": 0, "serious": 1, "warning": 2, "info": 3}
 
@@ -344,6 +441,7 @@ CHECK_LABELS = {
     "unreconciled": "Bank vs. books mismatch",
     "anomaly": "Unusual amounts",
     "invoice": "Invoice problems",
+    "receipt": "Receipts",
 }
 
 
@@ -364,7 +462,9 @@ def summarize(ds: Dataset, issues: list[Issue]) -> dict:
     open_issues = [i for i in issues if i.status == "open"]
     by_check = Counter(i.check for i in open_issues)
     by_sev = Counter(i.severity for i in open_issues)
-    penalty = sum({"critical": 8, "serious": 4, "warning": 2, "info": 0.5}[i.severity] for i in open_issues)
+    # A missing receipt is a paperwork reminder, not an error in the books, so it doesn't lower the score.
+    penalty = sum({"critical": 8, "serious": 4, "warning": 2, "info": 0.5}[i.severity] for i in open_issues
+                  if i.fix.params.get("kind") != "missing_receipt")
     monthly: dict[str, dict[str, float]] = defaultdict(lambda: {"in": 0.0, "out": 0.0})
     for t in ds.bank or ds.ledger:
         m = t.date.strftime("%Y-%m")
@@ -389,4 +489,5 @@ def summarize(ds: Dataset, issues: list[Issue]) -> dict:
         "monthly": [{"month": m, **{k: round(v, 2) for k, v in vals.items()}}
                     for m, vals in sorted(monthly.items())],
         "top_spend": [{"category": c, "amount": round(a, 2)} for c, a in spend.most_common(8)],
+        "receipts": rc.receipt_summary(ds),
     }

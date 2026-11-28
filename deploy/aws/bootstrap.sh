@@ -5,7 +5,7 @@
 #
 # Settings (all optional, via environment variables):
 #   AWS_REGION       region holding the SSM parameters (default: the instance's region)
-#   PARAM_PREFIX     SSM path for APP_PASSWORD / LLM_API_KEY (default: /ledger-checkup)
+#   PARAM_PREFIX     SSM path for APP_PASSWORD / LLM_API_KEY / VISION_MODEL / RECEIPT_AI (default: /ledger-checkup)
 #   DOMAIN           domain for automatic HTTPS (default: none, plain HTTP on port 80)
 set -euxo pipefail
 exec > >(tee -a /var/log/ledger-checkup-bootstrap.log) 2>&1
@@ -61,6 +61,8 @@ APP_PASSWORD=$(get APP_PASSWORD)
 LLM_API_KEY=$(get LLM_API_KEY)
 LLM_BASE_URL=${LLM_BASE_URL_VALUE:-https://api.groq.com/openai/v1}
 LLM_MODEL=${LLM_MODEL_VALUE:-llama-3.3-70b-versatile}
+VISION_MODEL=$(get VISION_MODEL)
+RECEIPT_AI=$(get RECEIPT_AI)
 DB_PATH=/app/data/ledger_checkup.db
 EOF
 umask 022

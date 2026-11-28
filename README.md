@@ -16,8 +16,41 @@
 | Bank vs. books mismatch | Bank lines with no ledger entry and vice versa (amount + date window matching) | Add the missing ledger entry, or review the phantom one |
 | Unusual amounts | Robust outliers per category (median/MAD z-score), large round-number payments | Review receipt / confirm it isn't an owner draw |
 | Invoice problems | Duplicate invoice numbers, gaps in numbering, overdue invoices, unpaid invoices that match a bank deposit | Mark paid, send reminder, renumber/void |
+| Receipts *(once you add receipts)* | Receipts that aren't in the books, receipts whose amount disagrees with the books, the same receipt added twice, and expenses of $75+ with no receipt | Record the receipt in the ledger, correct the amount, remove the copy, or attach the photo |
 
 Every issue gets a severity (critical / serious / warning / info), an explanation of *why it matters*, the money at stake, and a fix. Approved fixes update a working copy of the books, are recorded in an audit log, and can be downloaded as corrected CSVs. Re-running the checks keeps previously rejected items rejected.
+
+## Expense tracker
+
+Snap or upload receipt photos on the **Expenses & receipts** tab (works from a phone browser). Each photo is:
+
+1. **Read automatically**: first by a free vision model on your LLM provider (Groq's free tier by default), and if
+   that's unavailable or `RECEIPT_AI=off`, by Tesseract OCR on the server, so no photo ever has to leave it.
+   Photos are shrunk in the browser first, which also turns iPhone HEIC photos into JPEG.
+2. **Filed as an expense** with vendor, date, total, tax, payment method and a category (learned from how that vendor
+   is filed in your books when the reader can't tell). It's marked "needs your check" until you confirm it.
+3. **Matched to the books** by amount and date (card charges can post up to a week later), preferring the same vendor.
+   You can also attach a photo straight to a specific expense from the "Still missing a receipt" list.
+4. **Fed into the checker**: an uncategorized expense with a matching receipt gets the receipt's category as its
+   suggested fix, and the Receipts check above runs on every change. Missing receipts are reminders and don't lower
+   the health score; they only start from the month you began tracking receipts.
+
+Download all expenses as a CSV expense report. Cash or personal-card receipts recorded in the ledger are tagged so
+they aren't flagged as "missing from the bank".
+
+## Monthly cleanup
+
+The **Monthly cleanup** tab turns the checkup into a month-end close, one month at a time:
+
+1. **Categorize**: uncategorized and inconsistent categories (approve all suggestions in one click)
+2. **Match to bank**: duplicates and bank-vs-books mismatches
+3. **Receipts**: unrecorded receipts, amount differences, missing receipts
+4. **Review**: unusual amounts and invoice problems
+5. **Close the month**: a profit-and-loss summary, receipt coverage, invoices collected and owed, and anything carried
+   forward. Closing saves a snapshot report (printable / save as PDF) and **locks** the month: fixes that would change
+   its books are refused until you reopen it. Closes and reopens are recorded in the audit log.
+
+The assistant knows which month you have open, so "walk me through closing October" works.
 
 ## Architecture
 
@@ -37,7 +70,9 @@ Every issue gets a severity (critical / serious / warning / info), an explanatio
 - **Backend:** Python 3.12, FastAPI, stdlib `csv`/`statistics` (no pandas, so it runs comfortably on a 1 GB instance).
 - **Storage:** SQLite file on the server's disk.
 - **Frontend:** a single page with no build step; Chart.js is vendored (MIT).
-- **LLM:** the assistant only receives the scan summary and issue list, never raw uploads. Without an API key it falls back to a deterministic summary, so the app works fully offline.
+- **Receipts:** photos are stored next to the database (`data/receipts/`); Tesseract is installed in the Docker image.
+- **LLM:** the assistant only receives the scan summary and issue list, never raw uploads. Receipt photos are sent to
+  the vision model only for reading (turn that off with `RECEIPT_AI=off`). Without an API key it falls back to a deterministic summary, so the app works fully offline.
 - **Importers are pluggable:** add a function that returns a `Dataset` to support QuickBooks, Xero or Plaid.
 
 ## Run locally
@@ -48,7 +83,7 @@ pip install -r requirements-dev.txt
 cp .env.example .env          # optional: add LLM_API_KEY / APP_PASSWORD
 uvicorn app.main:app --reload
 # open http://localhost:8000 and click "Try it with sample data"
-pytest -q                     # 13 tests
+pytest -q                     # 26 tests
 ```
 
 Or with Docker: `docker compose up --build` and open http://localhost.
@@ -81,6 +116,11 @@ aws configure                                   # your own AWS account
 
 Cost notes: AWS accounts created after July 15, 2025 get the new Free Plan (up to $200 in credits for 6 months) instead of 12 months of free usage. A t3.micro (or t2.micro), a 10 GB gp3 volume and a public IPv4 address fit within it. Set an AWS Budget alert to be safe, and delete the stack (`aws cloudformation delete-stack --stack-name ledger-checkup`) when you're done.
 
+### Updating a running site
+
+Merge the change on GitHub, then run `./deploy/aws/repair.sh <region>` from CloudShell. Step-by-step instructions
+with no coding: [docs/REDEPLOY.md](docs/REDEPLOY.md).
+
 ### If the site doesn't load
 
 The first boot takes about 5 minutes. If the address still refuses to connect after that, run this from CloudShell. It shows the server's setup log, pulls the latest code and restarts the app (no SSH needed):
@@ -100,6 +140,7 @@ cd ledger-checkup && git pull
 ## Roadmap
 
 - QuickBooks Online / Xero import via OAuth
+- PDF receipts and forwarding receipts by email
 - Multi-user accounts and per-business workspaces
 - Scheduled monthly scans with email summaries
 - Sales-tax and payroll-tax sanity checks

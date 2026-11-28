@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (s) => document.querySelector(s);
-const state = { scan: null, charts: {} };
+const state = { scan: null, charts: {}, tab: "checkup", month: null, monthData: null, editing: null };
 const SEV = {
   critical: { icon: "◆", label: "Critical" },
   serious: { icon: "▲", label: "Serious" },
@@ -38,8 +38,59 @@ function showUpload() {
 
 async function openScan(id) {
   const scan = await api(`/api/scans/${id}`);
+  if (state.scan?.id !== id) { state.month = null; state.monthData = null; }
   render(scan);
-  history.replaceState(null, "", `#${id}`);
+  showTab(state.tab);
+}
+
+// Re-render after any change and keep the scan picker's open-issue counts current.
+function update(scan) {
+  render(scan);
+  loadScanList(scan.id);
+  if (state.tab === "cleanup" && state.month) selectMonth(state.month);
+}
+
+function showTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll(".tab").forEach((t) => {
+    const on = t.dataset.tab === tab;
+    t.classList.toggle("active", on); t.setAttribute("aria-selected", on);
+  });
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${tab}`));
+  if (state.scan) history.replaceState(null, "", `#${state.scan.id}${tab === "checkup" ? "" : "/" + tab}`);
+  if (tab === "checkup") Object.values(state.charts).forEach((c) => c.resize());
+  if (tab === "cleanup" && state.scan) {
+    const months = state.scan.months;
+    if (!state.month || !months.some((m) => m.month === state.month)) {
+      const firstOpen = months.find((m) => !m.closed && m.open_issues) || months.find((m) => !m.closed) || months[months.length - 1];
+      state.month = firstOpen?.month || null;
+    }
+    if (state.month) selectMonth(state.month); else $("#monthDetail").innerHTML = "";
+  }
+}
+
+async function onIssueClick(e) {
+  const btn = e.target.closest("button[data-act]");
+  if (!btn || !state.scan) return;
+  const id = btn.dataset.id;
+  if (btn.dataset.act === "ask") { sendChat(`Explain issue ${id} and whether I should approve the fix.`); return; }
+  if (btn.dataset.act === "attach") { attachTo(btn.dataset.txn); return; }
+  btn.disabled = true;
+  try {
+    let scan;
+    if (btn.dataset.act === "bulk") {
+      scan = await api(`/api/scans/${state.scan.id}/bulk-decision`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: btn.dataset.decision || "approve", issue_ids: btn.dataset.ids.split(",") }) });
+    } else if (btn.dataset.act === "close" || btn.dataset.act === "reopen") {
+      if (btn.dataset.act === "close" && btn.dataset.warn && !confirm(btn.dataset.warn)) { btn.disabled = false; return; }
+      scan = await api(`/api/scans/${state.scan.id}/months/${state.month}/${btn.dataset.act}`, { method: "POST" });
+    } else {
+      scan = await api(`/api/scans/${state.scan.id}/issues/${id}/decision`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision: btn.dataset.act }) });
+    }
+    update(scan);
+  } catch (err) { alert(err.message); btn.disabled = false; }
 }
 
 // ---------------------------------------------------------------- rendering
@@ -74,6 +125,8 @@ function render(scan) {
   renderCharts(s);
   renderIssues();
   renderAudit(scan.audit);
+  renderExpenses();
+  renderMonths();
   renderChat(scan.chat);
   $("#llmStatus").textContent = scan.llm.configured
     ? `Powered by ${scan.llm.model}. It sees your scan results, not your login or bank.`
@@ -84,7 +137,7 @@ function labelFor(check) {
   const found = state.scan.summary.by_check.find((b) => b.check === check);
   return found ? found.label : ({ duplicate: "Duplicate entries", uncategorized: "Uncategorized",
     miscategorized: "Inconsistent categories", unreconciled: "Bank vs. books mismatch",
-    anomaly: "Unusual amounts", invoice: "Invoice problems" }[check] || check);
+    anomaly: "Unusual amounts", invoice: "Invoice problems", receipt: "Receipts" }[check] || check);
 }
 
 function badge(sev, text) {
@@ -104,6 +157,7 @@ function issueHtml(i) {
     ? `<span class="status-${i.status}">${i.status === "approved" ? "✓ Approved" : "✕ Rejected"}</span>`
     : `<div class="row"><button class="btn approve" data-act="approve" data-id="${esc(i.id)}">${i.fix.action === "review" ? "Mark handled" : "Approve fix"}</button>
        <button class="btn" data-act="reject" data-id="${esc(i.id)}">${i.fix.action === "review" ? "Not an issue" : "Reject"}</button>
+       ${i.fix.params.kind === "missing_receipt" ? `<button class="btn" data-act="attach" data-txn="${esc(i.fix.params.txn_id)}">Attach receipt</button>` : ""}
        <button class="chip" data-act="ask" data-id="${esc(i.id)}">Ask about this</button></div>`;
   return `<article class="issue sev-${i.severity} ${decided ? "done" : ""}">
     <div class="issue-top"><span class="issue-title">${esc(i.title)}</span>
@@ -195,6 +249,248 @@ function renderCharts(s) {
   });
 }
 
+// ---------------------------------------------------------------- expenses & receipts
+const READ_BY = { ai: "Read by AI", ocr: "Read by text scanner", manual: "Typed in" };
+const fmtDate = (iso) => new Date(iso + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+
+function renderExpenses() {
+  const scan = state.scan, r = scan.summary.receipts, rows = scan.receipts;
+  $("#tabReceiptCount").textContent = r.count ? r.count : "";
+  const rd = scan.receipt_reader;
+  $("#readerStatus").textContent = rd.mode === "ai"
+    ? `Photos are read by a free AI model (${rd.model}), then matched to your bank and books. Check what it read before relying on it.`
+    : rd.mode === "ocr" ? "Photos are read by a text scanner on your server (no AI key set, so nothing leaves the server). Check what it read; it misses more than AI does."
+    : "No receipt reader is set up, so you'll type the details in after uploading. Add an AI key to read photos automatically.";
+  $("#rCount").textContent = r.count;
+  $("#rTotal").textContent = r.count ? `${money2(r.total)} in expenses` : "snap your first receipt above";
+  $("#rMatched").textContent = r.count ? `${r.matched}/${r.count}` : "–";
+  $("#rMatchedSub").textContent = r.unmatched ? `${r.unmatched} not found in your books yet` : r.count ? "every receipt is in your books" : "";
+  $("#rCoverage").textContent = r.coverage_pct == null ? "–" : `${r.coverage_pct}%`;
+  $("#rCoverageSub").textContent = r.expenses_needing_receipt
+    ? `${r.expenses_with_receipt} of ${r.expenses_needing_receipt} expenses of $75+ since ${fmtDate(r.tracking_since)}` : "of expenses of $75 or more";
+  $("#rReview").textContent = r.needs_review;
+  $("#receiptCsv").href = `/api/scans/${scan.id}/export/receipts`;
+  $("#categoryList").innerHTML = scan.categories.map((c) => `<option value="${esc(c)}">`).join("");
+
+  $("#receiptList").innerHTML = rows.length ? `<div class="receipts">${rows.map(receiptHtml).join("")}</div>`
+    : `<p class="muted">No expenses yet. Add a receipt photo and it shows up here, matched to your books.</p>`;
+
+  const missing = scan.issues.filter((i) => i.status === "open" && i.fix.params.kind === "missing_receipt");
+  const missingRow = (i) => `<tr><td>${esc(i.title.replace(/^Missing receipt: /, ""))}</td><td class="right"><button class="btn" data-act="attach" data-txn="${esc(i.fix.params.txn_id)}">Attach receipt</button></td></tr>`;
+  $("#missingList").innerHTML = missing.length
+    ? `<table class="list"><tbody>${missing.slice(0, 8).map(missingRow).join("")}</tbody></table>` +
+      (missing.length > 8 ? `<details class="more"><summary>Show ${missing.length - 8} more</summary><table class="list"><tbody>${missing.slice(8).map(missingRow).join("")}</tbody></table></details>` : "")
+    : `<p class="muted">${r.count ? "Nothing missing. Every expense of $75 or more has a receipt." : "Add your first receipt to start tracking which expenses still need one."}</p>`;
+}
+
+function receiptHtml(r) {
+  let status;
+  if (r.problem?.kind === "duplicate_receipt") status = `<span class="pill warn">Added twice</span>`;
+  else if (r.matched) status = `<span class="pill ok">✓ In your books</span><span class="muted small">${esc(r.matched.description)}, ${fmtDate(r.matched.date)}</span>`;
+  else if (r.problem?.kind === "amount_mismatch") status = `<span class="pill warn">Amount differs from books</span>`;
+  else if (!r.total) status = `<span class="pill warn">Needs details</span>`;
+  else status = `<span class="pill warn">Not in your books</span>`;
+  const thumb = r.has_image
+    ? `<img src="/api/scans/${state.scan.id}/receipts/${esc(r.id)}/image" alt="Receipt from ${esc(r.vendor)}" loading="lazy">`
+    : `<div class="no-photo" aria-hidden="true">no photo</div>`;
+  return `<article class="receipt ${r.needs_review ? "review" : ""}">
+    ${thumb}
+    <div class="receipt-main">
+      <div class="issue-top"><span class="issue-title">${esc(r.vendor || "Unknown vendor")}</span><b class="num">${money2(r.total)}</b></div>
+      <div class="muted small">${fmtDate(r.date)} · ${esc(r.category || "No category")}${r.payment ? " · " + esc(r.payment) : ""} · ${READ_BY[r.read_by] || ""}</div>
+      <div class="row receipt-status">${status}</div>
+      ${r.needs_review ? `<div class="small review-note">Please check the details that were read from the photo.</div>` : ""}
+    </div>
+    <div class="receipt-actions">
+      <button class="btn ${r.needs_review ? "primary" : ""}" data-ract="edit" data-id="${esc(r.id)}">${r.needs_review ? "Check details" : "Edit"}</button>
+      ${r.problem ? `<button class="chip" data-ract="issue" data-id="${esc(r.problem.issue_id)}">See the fix</button>` : ""}
+      <button class="chip" data-ract="delete" data-id="${esc(r.id)}">Delete</button>
+    </div>
+  </article>`;
+}
+
+// Phone photos are big; shrink them in the browser before uploading (also turns iPhone HEIC into JPEG).
+async function shrinkImage(file, maxSide = 1600) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+    return blob || file;
+  } catch { return file; }
+}
+
+async function uploadReceipts(files, linkTxn = "") {
+  if (!files.length || !state.scan) return;
+  const progress = $("#receiptProgress");
+  if (state.tab !== "expenses") showTab("expenses");
+  let last = null, newest = null;
+  for (const [n, file] of files.entries()) {
+    progress.textContent = `Reading receipt ${n + 1} of ${files.length}...`;
+    const fd = new FormData();
+    fd.append("file", await shrinkImage(file), (file.name || "receipt").replace(/\.\w+$/, "") + ".jpg");
+    if (linkTxn) fd.append("link_txn", linkTxn);
+    try {
+      last = await api(`/api/scans/${state.scan.id}/receipts`, { method: "POST", body: fd });
+      newest = last.receipt_id;
+    } catch (err) { progress.textContent = `Couldn't add ${file.name}: ${err.message}`; return; }
+  }
+  progress.textContent = files.length === 1 ? "Receipt added. Check the details below." : `${files.length} receipts added. Check the details below.`;
+  update(last);
+  if (files.length === 1 && newest) openReceiptDialog(newest);
+}
+
+function attachTo(txnId) {
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = "image/*";
+  input.onchange = () => uploadReceipts([...input.files], txnId);
+  input.click();
+}
+
+function openReceiptDialog(id) {
+  const r = id ? state.scan.receipts.find((x) => x.id === id) : null;
+  state.editing = id;
+  const f = $("#receiptForm");
+  f.reset();
+  $("#receiptError").textContent = "";
+  $("#receiptDialogTitle").textContent = r ? "Expense details" : "Add an expense without a photo";
+  const today = new Date().toISOString().slice(0, 10);
+  const vals = r || { vendor: "", date: today, total: "", tax: "", category: "", payment: "", notes: "", txn_id: "" };
+  for (const k of ["vendor", "date", "total", "tax", "category", "payment", "notes", "txn_id"]) f.elements[k].value = vals[k] || "";
+  if (r && !r.total) f.elements.total.value = "";
+  $("#receiptPhoto").innerHTML = r?.has_image
+    ? `<a href="/api/scans/${state.scan.id}/receipts/${esc(r.id)}/image" target="_blank" rel="noopener"><img src="/api/scans/${state.scan.id}/receipts/${esc(r.id)}/image" alt="Receipt photo"></a>` : "";
+  $("#receiptPhoto").classList.toggle("hidden", !r?.has_image);
+  $("#receiptReadNote").textContent = !r ? "For cash purchases or lost receipts. Add a note about what it was for."
+    : r.needs_review ? (r.read_by === "manual" ? "The photo couldn't be read. Please type the details." : `${READ_BY[r.read_by]}. Compare with the photo and correct anything that's off.`)
+    : "";
+  $("#receiptDialog").showModal();
+}
+
+async function saveReceipt(e) {
+  if (e.submitter?.value !== "save") return;
+  e.preventDefault();
+  const f = e.target, v = (k) => f.elements[k].value;
+  const body = { vendor: v("vendor"), date: v("date"), total: parseFloat(v("total")), tax: parseFloat(v("tax") || "0"),
+    category: v("category"), payment: v("payment"), notes: v("notes"), txn_id: v("txn_id") };
+  try {
+    const scan = state.editing
+      ? await api(`/api/scans/${state.scan.id}/receipts/${state.editing}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      : await api(`/api/scans/${state.scan.id}/receipts/manual`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    $("#receiptDialog").close();
+    update(scan);
+  } catch (err) { $("#receiptError").textContent = err.message; }
+}
+
+async function onReceiptClick(e) {
+  const btn = e.target.closest("button[data-ract], button[data-act='attach']");
+  if (!btn) return;
+  if (btn.dataset.act === "attach") return attachTo(btn.dataset.txn);
+  const id = btn.dataset.id;
+  if (btn.dataset.ract === "edit") return openReceiptDialog(id);
+  if (btn.dataset.ract === "issue") {
+    showTab("checkup"); $("#fStatus").value = "open"; $("#fCheck").value = "receipt"; $("#fSeverity").value = ""; renderIssues();
+    $("#issues").scrollIntoView({ behavior: "smooth" });
+    return;
+  }
+  if (btn.dataset.ract === "delete" && confirm("Delete this expense and its photo?")) {
+    update(await api(`/api/scans/${state.scan.id}/receipts/${id}`, { method: "DELETE" }));
+  }
+}
+
+// ---------------------------------------------------------------- monthly cleanup
+function renderMonths() {
+  const months = state.scan.months;
+  const todo = months.filter((m) => !m.closed).length;
+  $("#tabCleanupCount").textContent = months.length ? `${months.length - todo}/${months.length} closed` : "";
+  $("#monthChips").innerHTML = months.length ? months.map((m) => `<button class="month ${m.month === state.month ? "active" : ""} ${m.closed ? "closed" : ""}" data-month="${m.month}">
+      <b>${esc(m.label)}</b><span class="small">${m.closed ? "✓ Closed" : m.open_issues ? `${m.open_issues} to do` : "Ready to close"}</span></button>`).join("")
+    : `<p class="muted">No transactions yet.</p>`;
+}
+
+async function selectMonth(month) {
+  state.month = month;
+  renderMonths();
+  const data = await api(`/api/scans/${state.scan.id}/months/${month}`);
+  if (state.month !== month) return;
+  state.monthData = data;
+  renderMonthDetail();
+}
+
+function renderMonthDetail() {
+  const d = state.monthData, r = d.report;
+  const issues = state.scan.issues.filter((i) => i.month === r.month);
+  const stepOf = { uncategorized: "categorize", miscategorized: "categorize", duplicate: "reconcile", unreconciled: "reconcile",
+    receipt: "receipts", anomaly: "review", invoice: "review" };
+  const current = r.steps.find((s) => s.open) || null;
+  const stepper = [...r.steps.map((s, n) => ({ ...s, n: n + 1 })), { key: "close", label: "Close the month", n: r.steps.length + 1, open: d.closed ? 0 : 1 }]
+    .map((s) => {
+      const done = s.key === "close" ? d.closed : !s.open;
+      const now = !d.closed && (current ? current.key === s.key : s.key === "close");
+      const note = s.key === "close" ? (d.closed ? "Closed" : "Last step")
+        : s.open ? (d.closed ? `${s.open} carried forward` : `${s.open} to do`) : "Done";
+      return `<li class="${done ? "done" : ""} ${now ? "now" : ""}"><span class="step-n">${done ? "✓" : s.n}</span>
+        <span><b>${esc(s.label)}</b><span class="muted small">${note}</span></span></li>`;
+    }).join("");
+
+  const sections = r.steps.map((s, n) => {
+    const open = issues.filter((i) => stepOf[i.check] === s.key && i.status === "open");
+    const decided = s.fixed + s.dismissed;
+    const bulk = open.filter((i) => i.fix.action === "set_category");
+    const missing = open.filter((i) => i.fix.params.kind === "missing_receipt");
+    const others = open.filter((i) => i.fix.params.kind !== "missing_receipt");
+    const bulkBtn = (ids, decision, text, cls) => `<button class="btn ${cls}" data-act="bulk" data-decision="${decision}" data-ids="${ids.map((i) => esc(i.id)).join(",")}">${text}</button>`;
+    const missingTable = missing.length ? `<h3 class="small">Expenses still missing a receipt (${missing.length})</h3>
+      <table class="list"><tbody>${missing.map((i) => `<tr><td>${esc(i.title.replace(/^Missing receipt: /, ""))}</td>
+        <td class="right"><span class="row" style="justify-content:flex-end"><button class="btn" data-act="attach" data-txn="${esc(i.fix.params.txn_id)}">Attach receipt</button>
+        <button class="chip" data-act="reject" data-id="${esc(i.id)}">Not needed</button></span></td></tr>`).join("")}</tbody></table>` : "";
+    return `<section class="card step-card ${open.length ? "" : "is-done"}">
+      <div class="issues-head"><h2>${n + 1}. ${esc(s.label)} ${open.length ? `<span class="muted small">${open.length} to do</span>` : `<span class="status-approved small">✓ Done</span>`}</h2>
+        <div class="row">${bulk.length > 1 ? bulkBtn(bulk, "approve", `Approve all ${bulk.length} suggested categories`, "approve") : ""}
+        ${missing.length > 1 ? bulkBtn(missing, "reject", `Mark all ${missing.length} as not needed`, "") : ""}</div></div>
+      <p class="muted small">${esc(s.help)}${decided ? ` ${s.fixed} fixed, ${s.dismissed} dismissed so far.` : ""}</p>
+      ${others.map(issueHtml).join("")}${missingTable}
+      ${open.length ? "" : `<p class="muted small">Nothing left in this step for ${esc(r.label)}.</p>`}
+    </section>`;
+  }).join("");
+
+  const shown = d.closed ? d.closed_report : r;
+  const sum = (items) => items.map((x) => `<tr><td>${esc(x.category)}</td><td class="right num">${money2(x.amount)}</td></tr>`).join("")
+    || `<tr><td colspan="2" class="muted">None</td></tr>`;
+  const rec = shown.receipts;
+  const warn = r.open_issues
+    ? `${r.open_issues} item(s) are still open and will be listed as carried forward in the report. Close ${r.label} anyway?` : "";
+  const closeCard = `<section class="card close-card">
+    <div class="issues-head"><h2>${r.steps.length + 1}. Close ${esc(r.label)}</h2>
+      ${d.closed ? `<span class="status-approved">✓ Closed ${esc(d.closed_at.slice(0, 10))}</span>` : ""}</div>
+    <div class="tiles">
+      <div class="tile"><div class="tile-label">Income</div><div class="tile-value">${money(shown.total_income)}</div></div>
+      <div class="tile"><div class="tile-label">Expenses</div><div class="tile-value">${money(shown.total_expenses)}</div></div>
+      <div class="tile"><div class="tile-label">Net profit</div><div class="tile-value">${shown.net_profit < 0 ? "-" : ""}${money(shown.net_profit)}</div></div>
+      <div class="tile"><div class="tile-label">Receipts on file</div><div class="tile-value">${rec.coverage_pct == null ? "–" : rec.coverage_pct + "%"}</div>
+        <div class="tile-sub">${rec.expenses_with_receipt} of ${rec.expenses_needing_receipt} expenses of $75+</div></div>
+    </div>
+    <div class="pl">
+      <table class="list"><thead><tr><th>Income</th><th class="right">Amount</th></tr></thead><tbody>${sum(shown.income)}</tbody></table>
+      <table class="list"><thead><tr><th>Expenses</th><th class="right">Amount</th></tr></thead><tbody>${sum(shown.expenses)}</tbody></table>
+    </div>
+    ${d.closed ? `<p class="muted small">This month is locked: fixes that would change its books are blocked until you reopen it.</p>`
+      : r.ready_to_close ? `<p class="small">${r.open_issues ? `${r.open_issues} minor item(s) left; they'll be listed as carried forward.` : "Everything is handled. You're ready to close."}</p>`
+      : `<p class="small error">There are still critical or serious items above. You can close anyway, but it's better to handle them first.</p>`}
+    <div class="row">
+      ${d.closed ? `<button class="btn" data-act="reopen">Reopen ${esc(r.label)}</button>`
+        : `<button class="btn primary" data-act="close" data-warn="${esc(warn)}">Close ${esc(r.label)}</button>`}
+      <a class="btn" href="/api/scans/${state.scan.id}/months/${r.month}/report" target="_blank" rel="noopener">${d.closed ? "Open the month-end report" : "Preview the report"}</a>
+      <button class="chip" data-month-ask="1">Ask the assistant about ${esc(r.label)}</button>
+    </div>
+  </section>`;
+
+  $("#monthDetail").innerHTML = `<div class="card"><ol class="stepper">${stepper}</ol></div>${d.closed ? "" : sections}${closeCard}`;
+  $("#monthDetail").querySelector("[data-month-ask]").onclick = () => sendChat(`Walk me through closing ${r.label}. What's left to do?`);
+}
+
 // ---------------------------------------------------------------- chat
 function mdLite(text) {
   return esc(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
@@ -216,7 +512,7 @@ async function sendChat(message) {
   $("#chatInput").value = "";
   try {
     const res = await api(`/api/scans/${state.scan.id}/chat`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message }) });
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message, month: state.tab === "cleanup" ? state.month || "" : "" }) });
     state.scan.chat = res.chat;
     renderChat(res.chat);
   } catch (e) {
@@ -237,7 +533,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const btn = e.submitter; btn.disabled = true;
     try {
       const scan = await api("/api/scans", { method: "POST", body: new FormData(e.target) });
-      await loadScanList(scan.id); render(scan); history.replaceState(null, "", `#${scan.id}`);
+      await loadScanList(scan.id); state.month = null; render(scan); showTab("checkup");
     } catch (err) { $("#uploadError").textContent = err.message; }
     btn.disabled = false;
   };
@@ -245,33 +541,32 @@ document.addEventListener("DOMContentLoaded", async () => {
     e.target.disabled = true;
     try {
       const scan = await api("/api/scans/sample", { method: "POST" });
-      await loadScanList(scan.id); render(scan); history.replaceState(null, "", `#${scan.id}`);
+      await loadScanList(scan.id); state.month = null; render(scan); showTab("checkup");
     } catch (err) { $("#uploadError").textContent = err.message; }
     e.target.disabled = false;
   };
 
-  $("#issues").onclick = async (e) => {
-    const btn = e.target.closest("button[data-act]");
-    if (!btn) return;
-    const id = btn.dataset.id;
-    if (btn.dataset.act === "ask") { sendChat(`Explain issue ${id} and whether I should approve the fix.`); return; }
-    btn.disabled = true;
-    try {
-      const scan = await api(`/api/scans/${state.scan.id}/issues/${id}/decision`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision: btn.dataset.act }) });
-      render(scan); loadScanList(scan.id);
-    } catch (err) { alert(err.message); btn.disabled = false; }
-  };
+  $("#issues").onclick = onIssueClick;
+  $("#monthDetail").onclick = onIssueClick;
   $("#rescanBtn").onclick = async () => {
     const scan = await api(`/api/scans/${state.scan.id}/rescan`, { method: "POST" });
-    render(scan); loadScanList(scan.id);
+    update(scan);
   };
+  document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => showTab(t.dataset.tab)));
+  $("#receiptFiles").onchange = (e) => uploadReceipts([...e.target.files]).finally(() => (e.target.value = ""));
+  $("#manualBtn").onclick = () => openReceiptDialog(null);
+  $("#receiptList").onclick = onReceiptClick;
+  $("#missingList").onclick = onReceiptClick;
+  $("#receiptForm").onsubmit = saveReceipt;
+  $("#monthChips").onclick = (e) => { const b = e.target.closest("[data-month]"); if (b) selectMonth(b.dataset.month); };
 
   $("#chatForm").onsubmit = (e) => { e.preventDefault(); sendChat($("#chatInput").value); };
   document.querySelectorAll(".suggestions .chip").forEach((c) => (c.onclick = () => sendChat(c.textContent)));
 
   const scans = await loadScanList();
-  const wanted = location.hash.slice(1) || scans[0]?.id;
+  const [hashId, hashTab] = location.hash.slice(1).split("/");
+  if (["checkup", "expenses", "cleanup"].includes(hashTab)) state.tab = hashTab;
+  const wanted = hashId || scans[0]?.id;
   if (wanted) { try { await openScan(wanted); $("#scanPicker").value = wanted; } catch { showUpload(); } }
   else showUpload();
 });

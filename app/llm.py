@@ -23,6 +23,10 @@ You are reviewing the results of an automated scan of their books. Rules:
   you changed anything.
 - Only use facts from the scan data below. If you do not know, say so. You are not a CPA; suggest
   a professional for tax or legal questions.
+- The app also has an expense tracker (receipt photos read by AI, matched to the books) and a
+  monthly cleanup (categorize, match to bank, receipts, review, then close the month with a
+  summary report). "summary.receipts" covers receipts; "months" and "month_in_cleanup" cover the
+  monthly cleanup. When asked about a month, walk through its steps in order and say what is left.
 - Keep answers short: a few sentences or a short list.
 
 SCAN DATA (JSON):
@@ -83,6 +87,28 @@ def fallback_answer(question: str, summary: dict, issues: list[Issue]) -> str:
     for i in issues:
         if i.id.lower() in q:
             return f"**{i.title}**\n\n{i.explanation}\n\nProposed fix: {i.fix.summary}."
+
+    if "close" in q or "month" in q:
+        mc = summary.get("month_in_cleanup")
+        if mc:
+            steps = ", ".join(f"{s['label']}: {s['open']} left" for s in mc["steps"])
+            return (f"{mc['label']}: income ${mc['total_income']:,.2f}, expenses ${mc['total_expenses']:,.2f}, "
+                    f"net ${mc['net_profit']:,.2f}. Cleanup steps: {steps}. "
+                    + ("It's ready to close." if mc["ready_to_close"] else
+                       "Handle the critical and serious items before closing."))
+        months = summary.get("months") or []
+        if months:
+            return "Months and open items: " + ", ".join(
+                f"{m['label']} ({'closed' if m['closed'] else str(m['open_issues']) + ' open'})" for m in months)
+
+    if "receipt" in q and summary.get("receipts"):
+        r = summary["receipts"]
+        if not r["count"]:
+            return ("No receipts yet. Open the Expenses tab and snap a photo of a receipt; it gets read "
+                    "automatically and matched to your books.")
+        return (f"You have {r['count']} receipt(s) (${r['total']:,.2f}); {r['matched']} match an entry in your "
+                f"books and {r['unmatched']} don't. {r['expenses_with_receipt']} of "
+                f"{r['expenses_needing_receipt']} expenses of $75 or more have a receipt.")
 
     for check, label in CHECK_LABELS.items():
         if check in q or label.lower() in q:

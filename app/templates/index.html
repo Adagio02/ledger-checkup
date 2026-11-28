@@ -57,8 +57,15 @@
       </div>
     </div>
 
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab active" role="tab" data-tab="checkup" aria-selected="true">Checkup</button>
+      <button class="tab" role="tab" data-tab="expenses" aria-selected="false">Expenses &amp; receipts <span class="count" id="tabReceiptCount"></span></button>
+      <button class="tab" role="tab" data-tab="cleanup" aria-selected="false">Monthly cleanup <span class="count" id="tabCleanupCount"></span></button>
+    </nav>
+
     <div class="layout">
       <div class="main-col">
+      <div id="tab-checkup" class="tab-panel">
         <div class="tiles">
           <div class="tile"><div class="tile-label">Books health score</div><div class="tile-value" id="kScore"></div><div class="tile-sub" id="kScoreSub"></div></div>
           <div class="tile"><div class="tile-label">Open issues</div><div class="tile-value" id="kOpen"></div><div class="tile-sub" id="kSev"></div></div>
@@ -108,11 +115,62 @@
         </details>
       </div>
 
+      <!-- Expenses & receipts ---------------------------------------------- -->
+      <div id="tab-expenses" class="tab-panel hidden">
+        <div class="card snap">
+          <div>
+            <h2>Snap or upload receipts</h2>
+            <p class="muted small" id="readerStatus"></p>
+          </div>
+          <div class="row">
+            <label class="btn primary file-btn">Add receipt photos
+              <input type="file" id="receiptFiles" accept="image/*" multiple hidden></label>
+            <button class="btn" id="manualBtn">Add expense without a photo</button>
+          </div>
+          <p id="receiptProgress" class="small" aria-live="polite"></p>
+        </div>
+
+        <div class="tiles">
+          <div class="tile"><div class="tile-label">Receipts on file</div><div class="tile-value" id="rCount"></div><div class="tile-sub" id="rTotal"></div></div>
+          <div class="tile"><div class="tile-label">Matched to your books</div><div class="tile-value" id="rMatched"></div><div class="tile-sub" id="rMatchedSub"></div></div>
+          <div class="tile"><div class="tile-label">Expenses with a receipt</div><div class="tile-value" id="rCoverage"></div><div class="tile-sub" id="rCoverageSub"></div></div>
+          <div class="tile"><div class="tile-label">Need your check</div><div class="tile-value" id="rReview"></div><div class="tile-sub">details read automatically, not yet confirmed</div></div>
+        </div>
+
+        <div class="card">
+          <div class="issues-head">
+            <h2>Expenses</h2>
+            <a class="btn" id="receiptCsv" href="#">Download expense report (CSV)</a>
+          </div>
+          <div id="receiptList"></div>
+        </div>
+
+        <div class="card">
+          <h2>Still missing a receipt</h2>
+          <p class="muted small">Expenses of $75 or more since you started tracking receipts, with no receipt matched yet.
+            Attach the photo and it's linked to that expense automatically.</p>
+          <div id="missingList"></div>
+        </div>
+      </div>
+
+      <!-- Monthly cleanup --------------------------------------------------- -->
+      <div id="tab-cleanup" class="tab-panel hidden">
+        <div class="card">
+          <h2>Monthly cleanup</h2>
+          <p class="muted small">Pick a month and work through it step by step. When you're done, close the month: you get a
+            summary report and the month is locked so its books can't change by accident.</p>
+          <div class="months" id="monthChips"></div>
+        </div>
+        <div id="monthDetail"></div>
+      </div>
+      </div>
+
       <aside class="card chat">
         <h2>Ask the assistant</h2>
         <p class="muted small" id="llmStatus"></p>
         <div class="suggestions">
           <button class="chip">What should I fix first?</button>
+          <button class="chip">How are my receipts looking?</button>
           <button class="chip">Explain the reconciliation issues</button>
           <button class="chip">Is my cash flow healthy?</button>
         </div>
@@ -126,5 +184,37 @@
     </div>
   </section>
 </main>
+
+<dialog id="receiptDialog" class="dialog">
+  <form id="receiptForm" method="dialog">
+    <h2 id="receiptDialogTitle">Expense details</h2>
+    <div class="dialog-body">
+      <div class="receipt-photo" id="receiptPhoto"></div>
+      <div class="receipt-fields">
+        <p class="small" id="receiptReadNote"></p>
+        <label>Vendor <input name="vendor" required maxlength="80"></label>
+        <div class="two">
+          <label>Date <input name="date" type="date" required></label>
+          <label>Total paid <input name="total" type="number" step="0.01" min="0.01" required></label>
+        </div>
+        <div class="two">
+          <label>Sales tax <input name="tax" type="number" step="0.01" min="0"></label>
+          <label>Paid with
+            <select name="payment"><option value="">Not sure</option><option>Business card</option><option>Card</option>
+              <option>Cash</option><option>Personal card</option><option>Check</option></select></label>
+        </div>
+        <label>Category <input name="category" list="categoryList" maxlength="60" placeholder="e.g. Office Supplies"></label>
+        <datalist id="categoryList"></datalist>
+        <label>Notes <input name="notes" maxlength="500" placeholder="What was it for? Who was at the meal?"></label>
+        <input type="hidden" name="txn_id">
+        <p id="receiptError" class="error" role="alert"></p>
+      </div>
+    </div>
+    <div class="row dialog-actions">
+      <button class="btn primary" value="save" id="receiptSave">Save</button>
+      <button class="btn" value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

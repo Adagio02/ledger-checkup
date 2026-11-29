@@ -170,3 +170,24 @@ def test_signups_can_be_closed(app, monkeypatch):
     r = TestClient(app).post("/auth/signup", json={"email": "x@example.com", "password": "Str0ng-Pass!word",
                                                    "business": "X"})
     assert r.status_code == 403
+
+
+def test_login_cookie_secure_flag(monkeypatch):
+    from starlette.requests import Request
+    from starlette.responses import Response
+    from app import auth
+
+    def cookie_for(headers, env):
+        if env is None:
+            monkeypatch.delenv("SECURE_COOKIES", raising=False)
+        else:
+            monkeypatch.setenv("SECURE_COOKIES", env)
+        req = Request({"type": "http", "scheme": "http", "headers": headers, "path": "/", "query_string": b""})
+        resp = Response()
+        auth.set_cookie(resp, req, "tok")
+        return resp.headers["set-cookie"].lower()
+
+    assert "secure" not in cookie_for([], None)                                  # plain HTTP on the IP
+    assert "secure" in cookie_for([(b"x-forwarded-proto", b"https")], None)      # behind Caddy with HTTPS
+    assert "secure" in cookie_for([], "on")                                      # domain set: always Secure
+    assert "httponly" in cookie_for([], "on") and "samesite=lax" in cookie_for([], "on")

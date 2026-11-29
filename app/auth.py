@@ -352,9 +352,15 @@ def is_https(request: Request) -> bool:
     return request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
 
 
+def secure_cookies_forced() -> bool:
+    """SECURE_COOKIES=on (set automatically when the site has a domain) marks the login cookie Secure
+    even if a request somehow arrives without HTTPS, so the browser never sends it over plain HTTP."""
+    return os.environ.get("SECURE_COOKIES", "").strip().lower() in {"on", "1", "true", "yes"}
+
+
 def set_cookie(response, request: Request, token: str) -> None:
     response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax",
-                        secure=is_https(request), path="/")
+                        secure=secure_cookies_forced() or is_https(request), path="/")
 
 
 # --------------------------------------------------------------------------- brute-force protection

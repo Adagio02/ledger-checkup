@@ -71,8 +71,9 @@ change your password, delete the account) and **Log out**.
 
 ## Before you invite other businesses
 
-The site is still on a plain `http://` address, so passwords and books travel unencrypted. Get a domain
-(about $12 a year) and turn on the secure padlock before you invite customers; that is the next step.
+If the site is still on a plain `http://` address, passwords and books travel unencrypted. Turn on the
+padlock first: follow [HTTPS.md](HTTPS.md) (a free test address takes 10 minutes; your own domain is about
+$11 a year). After that, use your `https://` address instead of the IP in step 6 above.
 
 ## Your admin page
 

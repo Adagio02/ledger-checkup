@@ -1,5 +1,16 @@
+# DOMAIN is set by deploy/aws/bootstrap.sh. With a real domain (or an sslip.io name), Caddy gets a free
+# Let's Encrypt certificate, renews it on its own, and sends every http:// visit to https://.
+# Without one (DOMAIN=:80) the site runs on plain HTTP on the server's IP address.
 {$DOMAIN} {
 	encode gzip
+	header {
+		# Browsers remember to use HTTPS only (ignored on plain HTTP)
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+	}
 	request_body {
 		max_size 20MB
 	}

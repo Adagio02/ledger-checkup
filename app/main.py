@@ -7,14 +7,16 @@ import os
 import secrets
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse,
+                               Response)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import cleanup, llm, store
+from . import auth, cleanup, llm, store
 from . import receipts as rc
 from .checks import _category_history as category_history, run_all, suggest_category, summarize
 from .fixes import FixError, apply_fix, export_csv, now_iso
@@ -30,11 +32,22 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 store.init()
 
 
+auth.init()
+
+CurrentUser = Annotated[auth.User, Depends(auth.require_user)]
+UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+
+
 @app.middleware("http")
-async def basic_auth(request: Request, call_next):
-    """Password-protect everything except /health when APP_PASSWORD is set."""
+async def security(request: Request, call_next):
+    """Site-wide protections that run before every request.
+
+    - Until the first business account exists, the old shared APP_PASSWORD (if set) still guards the
+      whole site, so nobody else can sign up first and take over the existing data.
+    - Changes must come from this site's own pages (blocks cross-site request forgery).
+    """
     password = os.environ.get("APP_PASSWORD")
-    if password and request.url.path != "/health":
+    if password and request.url.path != "/health" and auth.user_count() == 0:
         header = request.headers.get("authorization", "")
         ok = False
         if header.startswith("Basic "):
@@ -45,7 +58,15 @@ async def basic_auth(request: Request, call_next):
                 ok = False
         if not ok:
             return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Ledger Checkup"'})
-    return await call_next(request)
+    if request.method in UNSAFE:
+        origin = request.headers.get("origin") or request.headers.get("referer")
+        if origin and urlsplit(origin).netloc != request.headers.get("host", ""):
+            return JSONResponse({"detail": "Request blocked: it did not come from this site."}, status_code=403)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
 
 
 @app.get("/health")
@@ -54,12 +75,120 @@ def health():
 
 
 @app.get("/")
-def index():
-    return FileResponse(BASE / "templates" / "index.html")
+def index(request: Request):
+    if not auth.current_user(request):
+        return RedirectResponse("/login", status_code=303)
+    return FileResponse(BASE / "templates" / "index.html", headers={"Cache-Control": "no-store"})
 
 
-def _scan_or_404(scan_id: str) -> store.Scan:
-    scan = store.get(scan_id)
+@app.get("/login")
+def login_page(request: Request):
+    if auth.current_user(request):
+        return RedirectResponse("/", status_code=303)
+    return FileResponse(BASE / "templates" / "login.html")
+
+
+# --------------------------------------------------------------------------- accounts
+
+class SignupIn(BaseModel):
+    email: str
+    password: str
+    business: str
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+def _me(user: auth.User) -> dict:
+    return {"email": user.email, "business": user.business, "created_at": user.created_at}
+
+
+@app.get("/auth/status")
+def auth_status(request: Request):
+    user = auth.current_user(request)
+    return {"user": _me(user) if user else None, "signups_open": auth.signups_open() or auth.user_count() == 0,
+            "first_account": auth.user_count() == 0}
+
+
+@app.post("/auth/signup")
+def signup(body: SignupIn, request: Request):
+    if not auth.signups_open() and auth.user_count() > 0:
+        raise HTTPException(403, "New sign-ups are closed right now.")
+    ip = auth.client_ip(request)
+    if auth.signups.blocked(ip):
+        raise HTTPException(429, "Too many new accounts from this network. Try again in an hour.")
+    user, claimed = auth.create_user(body.email, body.password, body.business)
+    auth.signups.hit(ip)
+    response = JSONResponse({"user": _me(user), "claimed_scans": claimed})
+    auth.set_cookie(response, request, auth.start_session(user))
+    return response
+
+
+@app.post("/auth/login")
+def login(body: LoginIn, request: Request):
+    key = f"{auth.client_ip(request)}|{body.email.strip().lower()}"
+    if auth.login_failures.blocked(key):
+        raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
+    user = auth.authenticate(body.email, body.password)
+    if not user:
+        auth.login_failures.hit(key)
+        raise HTTPException(401, "That email and password don't match an account.")
+    response = JSONResponse({"user": _me(user)})
+    auth.set_cookie(response, request, auth.start_session(user))
+    return response
+
+
+@app.post("/auth/logout")
+def logout(request: Request):
+    auth.end_session(request.cookies.get(auth.COOKIE))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(auth.COOKIE, path="/")
+    return response
+
+
+class AccountIn(BaseModel):
+    business: str
+
+
+@app.put("/auth/account")
+def update_account(body: AccountIn, user: CurrentUser):
+    auth.update_business(user, body.business)
+    user.business = body.business.strip()[:80]
+    return {"user": _me(user)}
+
+
+class PasswordIn(BaseModel):
+    current: str
+    new: str
+
+
+@app.post("/auth/password")
+def change_password(body: PasswordIn, request: Request, user: CurrentUser):
+    auth.change_password(user, body.current, body.new, request.cookies.get(auth.COOKIE))
+    return {"ok": True}
+
+
+class DeleteAccountIn(BaseModel):
+    password: str
+
+
+@app.post("/auth/delete-account")
+def delete_account(body: DeleteAccountIn, user: CurrentUser):
+    if not auth.authenticate(user.email, body.password):
+        raise HTTPException(400, "Your password is not right.")
+    for scan_id in auth.delete_user(user):
+        rc.delete_images(scan_id)
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(auth.COOKIE, path="/")
+    return response
+
+
+# --------------------------------------------------------------------------- scans (always filtered by account)
+
+def _scan_or_404(scan_id: str, user: auth.User) -> store.Scan:
+    scan = store.get(scan_id, user.id)
     if not scan:
         raise HTTPException(404, "Scan not found")
     return scan
@@ -111,8 +240,8 @@ def _refresh(scan: store.Scan, note: str) -> None:
 
 
 @app.get("/api/scans")
-def list_scans():
-    return store.list_scans()
+def list_scans(user: CurrentUser):
+    return store.list_scans(user.id)
 
 
 async def _read(f: UploadFile | None) -> str | None:
@@ -125,32 +254,33 @@ async def _read(f: UploadFile | None) -> str | None:
 
 
 @app.post("/api/scans")
-async def create_scan(name: str = Form("My business"), bank: UploadFile | None = File(None),
+async def create_scan(user: CurrentUser, name: str = Form("My business"), bank: UploadFile | None = File(None),
                       ledger: UploadFile | None = File(None), invoices: UploadFile | None = File(None)):
     try:
         ds = load_csvs(await _read(bank), await _read(ledger), await _read(invoices))
     except ImportError_ as e:
         raise HTTPException(400, str(e))
-    scan = store.create(name.strip() or "My business", now_iso(), ds, run_all(ds))
+    scan = store.create(user.id, name.strip()[:80] or user.business, now_iso(), ds, run_all(ds))
     return _payload(scan)
 
 
 @app.post("/api/scans/sample")
-def create_sample_scan():
+def create_sample_scan(user: CurrentUser):
     read = lambda n: (SAMPLE_DIR / n).read_text()
     ds = load_csvs(read("bank.csv"), read("ledger.csv"), read("invoices.csv"))
-    scan = store.create("Sample: Bright Bean Coffee Co.", now_iso(), ds, run_all(ds))
+    scan = store.create(user.id, "Sample: Bright Bean Coffee Co.", now_iso(), ds, run_all(ds))
     return _payload(scan)
 
 
 @app.get("/api/scans/{scan_id}")
-def get_scan(scan_id: str):
-    return _payload(_scan_or_404(scan_id))
+def get_scan(user: CurrentUser, scan_id: str):
+    return _payload(_scan_or_404(scan_id, user))
 
 
 @app.delete("/api/scans/{scan_id}")
-def delete_scan(scan_id: str):
-    store.delete(scan_id)
+def delete_scan(user: CurrentUser, scan_id: str):
+    if not store.delete(scan_id, user.id):
+        raise HTTPException(404, "Scan not found")
     rc.delete_images(scan_id)
     return {"ok": True}
 
@@ -184,8 +314,8 @@ def _decide(scan: store.Scan, issue_id: str, decision: str) -> None:
 
 
 @app.post("/api/scans/{scan_id}/issues/{issue_id}/decision")
-def decide(scan_id: str, issue_id: str, body: Decision):
-    scan = _scan_or_404(scan_id)
+def decide(user: CurrentUser, scan_id: str, issue_id: str, body: Decision):
+    scan = _scan_or_404(scan_id, user)
     _decide(scan, issue_id, body.decision)
     store.save(scan)
     return _payload(scan)
@@ -197,9 +327,9 @@ class BulkDecision(BaseModel):
 
 
 @app.post("/api/scans/{scan_id}/bulk-decision")
-def bulk_decide(scan_id: str, body: BulkDecision):
+def bulk_decide(user: CurrentUser, scan_id: str, body: BulkDecision):
     """Approve or reject several proposed fixes at once (e.g. every suggested category for a month)."""
-    scan = _scan_or_404(scan_id)
+    scan = _scan_or_404(scan_id, user)
     for issue_id in body.issue_ids[:500]:
         issue = scan.issue(issue_id)
         if issue and issue.status == "open":
@@ -209,9 +339,9 @@ def bulk_decide(scan_id: str, body: BulkDecision):
 
 
 @app.post("/api/scans/{scan_id}/rescan")
-def rescan(scan_id: str):
+def rescan(user: CurrentUser, scan_id: str):
     """Re-run the checks on the corrected data. Previously rejected issues stay rejected."""
-    scan = _scan_or_404(scan_id)
+    scan = _scan_or_404(scan_id, user)
     _refresh(scan, "Re-ran checks")
     store.save(scan)
     return _payload(scan)
@@ -227,9 +357,9 @@ def _receipt_or_404(scan: store.Scan, receipt_id: str) -> Receipt:
 
 
 @app.post("/api/scans/{scan_id}/receipts")
-async def upload_receipt(scan_id: str, file: UploadFile = File(...), link_txn: str = Form("")):
+async def upload_receipt(user: CurrentUser, scan_id: str, file: UploadFile = File(...), link_txn: str = Form("")):
     """Save a receipt photo, read it with the free AI (or OCR), file it as an expense and re-run the checks."""
-    scan = _scan_or_404(scan_id)
+    scan = _scan_or_404(scan_id, user)
     data = await file.read(rc.MAX_IMAGE + 1)
     try:
         rc.image_kind(data)
@@ -279,9 +409,9 @@ def _apply_fields(r: Receipt, body: ReceiptIn) -> None:
 
 
 @app.post("/api/scans/{scan_id}/receipts/manual")
-def add_manual_expense(scan_id: str, body: ReceiptIn):
+def add_manual_expense(user: CurrentUser, scan_id: str, body: ReceiptIn):
     """Add an expense without a photo (e.g. a cash payment where the receipt was lost)."""
-    scan = _scan_or_404(scan_id)
+    scan = _scan_or_404(scan_id, user)
     r = Receipt(id=rc.new_receipt_id(), date=body.date, vendor="", total=0, created_at=now_iso())
     _apply_fields(r, body)
     scan.dataset.receipts.append(r)
@@ -291,8 +421,8 @@ def add_manual_expense(scan_id: str, body: ReceiptIn):
 
 
 @app.put("/api/scans/{scan_id}/receipts/{receipt_id}")
-def update_receipt(scan_id: str, receipt_id: str, body: ReceiptIn):
-    scan = _scan_or_404(scan_id)
+def update_receipt(user: CurrentUser, scan_id: str, receipt_id: str, body: ReceiptIn):
+    scan = _scan_or_404(scan_id, user)
     _apply_fields(_receipt_or_404(scan, receipt_id), body)
     _refresh(scan, f"Updated receipt {receipt_id}")
     store.save(scan)
@@ -300,8 +430,8 @@ def update_receipt(scan_id: str, receipt_id: str, body: ReceiptIn):
 
 
 @app.delete("/api/scans/{scan_id}/receipts/{receipt_id}")
-def delete_receipt(scan_id: str, receipt_id: str):
-    scan = _scan_or_404(scan_id)
+def delete_receipt(user: CurrentUser, scan_id: str, receipt_id: str):
+    scan = _scan_or_404(scan_id, user)
     r = _receipt_or_404(scan, receipt_id)
     scan.dataset.receipts.remove(r)
     rc.delete_images(scan.id, r)
@@ -311,8 +441,8 @@ def delete_receipt(scan_id: str, receipt_id: str):
 
 
 @app.get("/api/scans/{scan_id}/receipts/{receipt_id}/image")
-def receipt_image(scan_id: str, receipt_id: str):
-    scan = _scan_or_404(scan_id)
+def receipt_image(user: CurrentUser, scan_id: str, receipt_id: str):
+    scan = _scan_or_404(scan_id, user)
     path = rc.image_path(scan.id, _receipt_or_404(scan, receipt_id))
     if not path:
         raise HTTPException(404, "No photo for this receipt")
@@ -328,8 +458,8 @@ def _month_or_404(scan: store.Scan, month: str) -> str:
 
 
 @app.get("/api/scans/{scan_id}/months/{month}")
-def month_detail(scan_id: str, month: str):
-    scan = _scan_or_404(scan_id)
+def month_detail(user: CurrentUser, scan_id: str, month: str):
+    scan = _scan_or_404(scan_id, user)
     _month_or_404(scan, month)
     close = scan.closes.get(month)
     return {"report": cleanup.month_report(scan.dataset, scan.issues, month),
@@ -338,8 +468,8 @@ def month_detail(scan_id: str, month: str):
 
 
 @app.post("/api/scans/{scan_id}/months/{month}/close")
-def close_month(scan_id: str, month: str):
-    scan = _scan_or_404(scan_id)
+def close_month(user: CurrentUser, scan_id: str, month: str):
+    scan = _scan_or_404(scan_id, user)
     _month_or_404(scan, month)
     if month in scan.closes:
         raise HTTPException(409, f"{month} is already closed")
@@ -353,8 +483,8 @@ def close_month(scan_id: str, month: str):
 
 
 @app.post("/api/scans/{scan_id}/months/{month}/reopen")
-def reopen_month(scan_id: str, month: str):
-    scan = _scan_or_404(scan_id)
+def reopen_month(user: CurrentUser, scan_id: str, month: str):
+    scan = _scan_or_404(scan_id, user)
     if scan.closes.pop(month, None) is None:
         raise HTTPException(409, f"{month} is not closed")
     scan.audit.append({"time": now_iso(), "issue_id": "", "decision": "reopen", "note": f"Reopened {month}"})
@@ -363,9 +493,9 @@ def reopen_month(scan_id: str, month: str):
 
 
 @app.get("/api/scans/{scan_id}/months/{month}/report", response_class=HTMLResponse)
-def month_report_page(scan_id: str, month: str):
+def month_report_page(user: CurrentUser, scan_id: str, month: str):
     """A printable month-end summary (use the browser's Print > Save as PDF)."""
-    scan = _scan_or_404(scan_id)
+    scan = _scan_or_404(scan_id, user)
     _month_or_404(scan, month)
     close = scan.closes.get(month)
     report = close["report"] if close else cleanup.month_report(scan.dataset, scan.issues, month)
@@ -417,8 +547,8 @@ td,th{{padding:.35rem .4rem;border-bottom:1px solid #e3e3e0;text-align:left}}.n{
 
 
 @app.get("/api/scans/{scan_id}/export/{kind}")
-def export(scan_id: str, kind: Literal["bank", "ledger", "invoices", "audit", "receipts"]):
-    scan = _scan_or_404(scan_id)
+def export(user: CurrentUser, scan_id: str, kind: Literal["bank", "ledger", "invoices", "audit", "receipts"]):
+    scan = _scan_or_404(scan_id, user)
     return PlainTextResponse(export_csv(scan.dataset, kind, scan.audit), media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{kind}-corrected.csv"'})
 
@@ -429,8 +559,8 @@ class ChatIn(BaseModel):
 
 
 @app.post("/api/scans/{scan_id}/chat")
-async def chat(scan_id: str, body: ChatIn):
-    scan = _scan_or_404(scan_id)
+async def chat(user: CurrentUser, scan_id: str, body: ChatIn):
+    scan = _scan_or_404(scan_id, user)
     message = body.message.strip()[:2000]
     if not message:
         raise HTTPException(400, "Empty message")

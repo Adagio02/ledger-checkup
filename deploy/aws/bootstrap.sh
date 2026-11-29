@@ -5,7 +5,7 @@
 #
 # Settings (all optional, via environment variables):
 #   AWS_REGION       region holding the SSM parameters (default: the instance's region)
-#   PARAM_PREFIX     SSM path for APP_PASSWORD / LLM_API_KEY / VISION_MODEL / RECEIPT_AI (default: /ledger-checkup)
+#   PARAM_PREFIX     SSM path for APP_PASSWORD / LLM_API_KEY / VISION_MODEL / RECEIPT_AI / ALLOW_SIGNUP (default: /ledger-checkup)
 #   DOMAIN           domain for automatic HTTPS (default: none, plain HTTP on port 80)
 set -euxo pipefail
 exec > >(tee -a /var/log/ledger-checkup-bootstrap.log) 2>&1
@@ -63,10 +63,11 @@ LLM_BASE_URL=${LLM_BASE_URL_VALUE:-https://api.groq.com/openai/v1}
 LLM_MODEL=${LLM_MODEL_VALUE:-llama-3.3-70b-versatile}
 VISION_MODEL=$(get VISION_MODEL)
 RECEIPT_AI=$(get RECEIPT_AI)
+ALLOW_SIGNUP=$(get ALLOW_SIGNUP)
 DB_PATH=/app/data/ledger_checkup.db
 EOF
 umask 022
-grep -q '^APP_PASSWORD=.\+' .env || echo "WARNING: no APP_PASSWORD found in SSM at $PARAM_PREFIX/APP_PASSWORD; the site is not password-protected"
+grep -q '^APP_PASSWORD=.\+' .env || echo "WARNING: no APP_PASSWORD found in SSM at $PARAM_PREFIX/APP_PASSWORD; anyone can create the first (owner) account"
 mkdir -p data && chown 1000:1000 data
 
 export DOMAIN="${DOMAIN:-:80}"

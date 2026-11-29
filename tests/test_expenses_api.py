@@ -21,7 +21,10 @@ def client(tmp_path, monkeypatch):
         return {"vendor": "Staples", "date": "2026-08-19", "total": 86.47, "tax": 6.49,
                 "category": "Office Supplies", "payment": "Card"}, "ai"
     monkeypatch.setattr(receipts, "read_receipt", fake_read)
-    return TestClient(main.app)
+    c = TestClient(main.app)
+    assert c.post("/auth/signup", json={"email": "owner@example.com", "password": "correct horse",
+                                        "business": "Test Co"}).status_code == 200
+    return c
 
 
 def test_receipt_upload_is_read_matched_and_editable(client):
@@ -131,5 +134,8 @@ def test_old_database_gets_upgraded(tmp_path, monkeypatch):
     from app import store
     importlib.reload(store)
     store.init()
-    scan = store.get("abc")
+    assert store.get("abc", "") is None  # unowned until the first account claims it
+    with sqlite3.connect(db) as c:
+        c.execute("UPDATE scans SET owner_id = 'u1'")
+    scan = store.get("abc", "u1")
     assert scan.closes == {} and scan.dataset.receipts == []

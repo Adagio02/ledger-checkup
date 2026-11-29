@@ -13,7 +13,10 @@ def client(tmp_path, monkeypatch):
     from app import store, main
     importlib.reload(store)
     importlib.reload(main)
-    return TestClient(main.app)
+    c = TestClient(main.app)
+    assert c.post("/auth/signup", json={"email": "owner@example.com", "password": "correct horse",
+                                        "business": "Test Co"}).status_code == 200
+    return c
 
 
 def test_sample_scan_approve_reject_and_export(client):
@@ -59,9 +62,20 @@ def test_chat_without_llm_key_uses_fallback(client):
     assert len(r.json()["chat"]) == 2
 
 
-def test_password_protection(client, monkeypatch):
+def test_shared_password_guards_site_until_first_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "gate.db"))
     monkeypatch.setenv("APP_PASSWORD", "s3cret")
-    assert client.get("/api/scans").status_code == 401
+    from app import store, main
+    importlib.reload(store)
+    importlib.reload(main)
+    client = TestClient(main.app)
+    assert client.get("/login").status_code == 401
     assert client.get("/health").status_code == 200
-    token = base64.b64encode(b"owner:s3cret").decode()
-    assert client.get("/api/scans", headers={"Authorization": f"Basic {token}"}).status_code == 200
+    basic = {"Authorization": "Basic " + base64.b64encode(b"owner:s3cret").decode()}
+    r = client.post("/auth/signup", headers=basic,
+                    json={"email": "me@example.com", "password": "long enough", "business": "Mine"})
+    assert r.status_code == 200
+    # Once an account exists, the shared password is no longer needed: people sign up and log in instead.
+    fresh = TestClient(main.app)
+    assert fresh.get("/login").status_code == 200
+    assert fresh.get("/api/scans").status_code == 401

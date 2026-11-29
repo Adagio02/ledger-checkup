@@ -15,6 +15,14 @@
   <div class="topbar-actions">
     <select id="scanPicker" aria-label="Choose a scan"></select>
     <button id="newScanBtn" class="btn">New scan</button>
+    <details class="account" id="accountMenu">
+      <summary class="btn" title="Your account"><span id="accountName">Account</span></summary>
+      <div class="menu">
+        <div class="who" id="accountEmail"></div>
+        <button type="button" id="accountSettingsBtn">Account settings</button>
+        <button type="button" id="logoutBtn">Log out</button>
+      </div>
+    </details>
   </div>
 </header>
 
@@ -184,6 +192,36 @@
     </div>
   </section>
 </main>
+
+<dialog id="accountDialog" class="dialog">
+  <div class="account-form">
+    <h2>Account settings</h2>
+    <form id="businessForm" method="dialog">
+      <fieldset><legend>Business</legend>
+        <label>Business name <input name="business" maxlength="80" required></label>
+        <div class="row"><button class="btn" type="submit">Save name</button></div>
+        <p class="ok" id="businessMsg" role="status"></p>
+      </fieldset>
+    </form>
+    <form id="passwordForm" method="dialog">
+      <fieldset><legend>Change password</legend>
+        <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+        <label>New password <input name="new" type="password" minlength="8" autocomplete="new-password" required></label>
+        <div class="row"><button class="btn" type="submit">Change password</button></div>
+        <p class="ok" id="passwordMsg" role="status"></p>
+      </fieldset>
+    </form>
+    <form id="deleteForm" method="dialog">
+      <fieldset><legend>Delete account</legend>
+        <p class="muted small">Permanently deletes this account and every scan, receipt photo and report in it.</p>
+        <label>Type your password to confirm <input name="password" type="password" autocomplete="current-password" required></label>
+        <div class="row"><button class="btn danger" type="submit">Delete my account</button></div>
+      </fieldset>
+    </form>
+    <p class="error" id="accountError" role="alert"></p>
+    <div class="row dialog-actions"><button class="btn" type="button" id="accountCloseBtn">Close</button></div>
+  </div>
+</dialog>
 
 <dialog id="receiptDialog" class="dialog">
   <form id="receiptForm" method="dialog">

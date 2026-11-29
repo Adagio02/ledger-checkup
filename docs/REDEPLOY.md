@@ -12,7 +12,7 @@ It takes about 10 minutes, most of it waiting. Your existing scans, receipts and
 
 1. Sign in to the AWS console at https://console.aws.amazon.com.
 2. In the top-right corner, check the region says **Ohio (us-east-2)**. If not, click it and pick Ohio.
-   (Your site, 3.138.200.47, lives there. If you deployed somewhere else, use that region instead in step 3.)
+   (Your site, https://13-59-114-219.sslip.io, lives there. If you deployed somewhere else, use that region instead in step 3.)
 3. Click the **CloudShell** icon in the top bar (a small square with `>_` in it). A black terminal opens at
    the bottom of the page. The first time, it takes a minute to start.
 
@@ -47,7 +47,7 @@ copy everything it printed and send it to me.
 
 Do this right after the update, before you share the site with anyone.
 
-1. Open http://3.138.200.47. Your browser asks for a username and password one last time, like before.
+1. Open https://13-59-114-219.sslip.io. Your browser asks for a username and password one last time, like before.
    Type anything as the username and your **old shared password**.
 2. You land on a **Create account** page with a note that says this is the first account. Enter your business
    name, **the same email you used in step 3**, and a new password. As admin, your password needs at least
@@ -63,7 +63,7 @@ change your password, delete the account) and **Log out**.
 
 ## 6. Check it worked
 
-1. Open http://3.138.200.47 (refresh the page if it was already open). You see your dashboard, or the login page.
+1. Open https://13-59-114-219.sslip.io (refresh the page if it was already open). You see your dashboard, or the login page.
 2. To see what a new customer sees, open a private/incognito window, go to the same address, click
    **Create account** and sign up with a different email. That account starts empty, has no **(admin)**
    label, and the sign-up form lists the regular-user password rules.

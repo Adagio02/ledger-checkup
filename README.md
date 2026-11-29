@@ -118,6 +118,9 @@ Cost notes: AWS accounts created after July 15, 2025 get the new Free Plan (up t
 
 ### Updating a running site
 
+Live site: **https://13-59-114-219.sslip.io** (AWS us-east-2, fixed IP 13.59.114.219).
+
+
 Merge the change on GitHub, then run `./deploy/aws/repair.sh <region>` from CloudShell. Step-by-step instructions
 with no coding: [docs/REDEPLOY.md](docs/REDEPLOY.md). To turn on HTTPS with a free certificate and a
 fixed IP: `./deploy/aws/set-domain.sh <region> free` (or `<your-domain>`), step by step in [docs/HTTPS.md](docs/HTTPS.md).

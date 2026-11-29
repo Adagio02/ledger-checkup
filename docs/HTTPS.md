@@ -1,7 +1,9 @@
 # Turning on the padlock (HTTPS)
 
-Right now the site is on `http://3.138.200.47`, so passwords and books travel unencrypted. These steps put
-it on a `https://` address with the browser padlock. The certificate is free (Let's Encrypt), renews on its
+**Current live address: https://13-59-114-219.sslip.io** (fixed IP 13.59.114.219, set up with Part 1 below).
+The old `http://3.138.200.47` no longer works.
+
+These steps put the site on a `https://` address with the browser padlock. The certificate is free (Let's Encrypt), renews on its
 own, and anyone who types `http://` is sent to `https://` automatically. Login cookies are also marked
 "secure", so the browser never sends them over plain HTTP.
 
@@ -29,7 +31,7 @@ Paste this and press Enter:
 What you'll see:
 
 1. `Fixed IP address: x.x.x.x`. The server gets a permanent IP address so a domain can point at it.
-   **Its address changes once, now**, so the old `http://3.138.200.47` stops working. This costs the same
+   **Its address changes once, now**, so the old `http://` address stops working. This costs the same
    as the address it has today (the free tier covers one).
 2. `Free test address: x-x-x-x.sslip.io`. This is a free name that always points at your IP.
 3. "Waiting for the server to finish..." and then nothing for 5 to 10 minutes. That's normal.

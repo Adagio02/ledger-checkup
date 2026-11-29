@@ -13,16 +13,19 @@ def main() -> None:
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     email, password = sys.argv[1].strip().lower(), sys.argv[2]
-    if len(password) < auth.MIN_PASSWORD:
-        sys.exit(f"Use at least {auth.MIN_PASSWORD} characters.")
     store.init()
     auth.init()
     with store._conn() as c:
-        row = c.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
-        if not row:
-            sys.exit(f"No account for {email}")
-        c.execute("UPDATE users SET password = ? WHERE id = ?", (auth.hash_password(password), row["id"]))
-        c.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+        row = c.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    if not row:
+        sys.exit(f"No account for {email}")
+    user = auth._user(row)
+    rules = auth.PasswordRules.for_role(user.role)
+    try:
+        rules.check(password, email)
+    except auth.HTTPException as e:
+        sys.exit(f"{e.detail} Rules for this account: {rules.summary()}")
+    auth.set_password(user, password)
     print(f"Password reset for {email}. They can log in with the new password now.")
 
 

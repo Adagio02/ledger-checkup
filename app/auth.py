@@ -1,6 +1,8 @@
-"""Business accounts: sign-up, login sessions and password hashing.
+"""Business accounts: sign-up, login sessions, password hashing, the admin role and password rules.
 
-Each account is one business. Passwords are hashed with scrypt (Python standard library, no extra
+Each account is one business. One account is the site admin: the one whose email matches ADMIN_EMAIL,
+or, if that isn't set, the first account created. Everyone else is a regular user. Admins and regular
+users have separate password rules (see PasswordRules), set with environment variables. Passwords are hashed with scrypt (Python standard library, no extra
 dependency); only a SHA-256 of each session token is stored, so a copy of the database can't be
 used to log in. Sessions live in an HttpOnly, SameSite=Lax cookie.
 """
@@ -24,7 +26,7 @@ from . import store
 
 COOKIE = "lc_session"
 SESSION_DAYS = 30
-MIN_PASSWORD = 8
+MIN_PASSWORD = 8  # absolute floor; the real rules come from PasswordRules
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
 _SCRYPT = {"n": 2**14, "r": 8, "p": 1}  # ~16 MB and ~50 ms per hash: fine on a micro server
 
@@ -35,15 +37,110 @@ class User:
     email: str
     business: str
     created_at: str
+    role: str = "user"
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+
+def admin_email() -> str:
+    return os.environ.get("ADMIN_EMAIL", "").strip().lower()
 
 
 def init() -> None:
     with store._conn() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, business TEXT NOT NULL,
-            password TEXT NOT NULL, created_at TEXT NOT NULL)""")
+            password TEXT NOT NULL, created_at TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user')""")
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(users)")}
+        if "role" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
         c.execute("""CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at TEXT NOT NULL)""")
+        # Who is admin. With ADMIN_EMAIL set, that account and only that account is admin.
+        # Without it, the oldest account is admin (it was the "owner" before roles existed).
+        if admin_email():
+            c.execute("UPDATE users SET role = CASE WHEN email = ? THEN 'admin' ELSE 'user' END", (admin_email(),))
+        elif not c.execute("SELECT 1 FROM users WHERE role = 'admin'").fetchone():
+            c.execute("""UPDATE users SET role = 'admin'
+                         WHERE id = (SELECT id FROM users ORDER BY created_at, rowid LIMIT 1)""")
+
+
+# --------------------------------------------------------------------------- password and email rules
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(MIN_PASSWORD, min(64, int(os.environ.get(name, "").strip())))
+    except ValueError:
+        return default
+
+
+NEEDS = {
+    "upper": ("a capital letter", lambda pw: any(ch.isupper() for ch in pw)),
+    "lower": ("a lowercase letter", lambda pw: any(ch.islower() for ch in pw)),
+    "letter": ("a letter", lambda pw: any(ch.isalpha() for ch in pw)),
+    "number": ("a number", lambda pw: any(ch.isdigit() for ch in pw)),
+    "symbol": ("a symbol like ! ? # or @", lambda pw: any(not ch.isalnum() and not ch.isspace() for ch in pw)),
+}
+COMMON = {"password", "password1", "password12", "password123", "password1234", "12345678", "123456789",
+          "1234567890", "qwerty123", "qwertyuiop", "iloveyou1", "letmein123", "welcome123", "admin123",
+          "abc12345", "11111111", "00000000", "passw0rd", "changeme123"}
+
+
+@dataclass
+class PasswordRules:
+    min_length: int
+    needs: tuple[str, ...]
+
+    @classmethod
+    def for_role(cls, role: str) -> "PasswordRules":
+        """Rules come from environment variables so the owner can change them without touching code:
+        ADMIN_PASSWORD_MIN_LENGTH / ADMIN_PASSWORD_NEEDS and USER_PASSWORD_MIN_LENGTH / USER_PASSWORD_NEEDS.
+        NEEDS is a comma list of: upper, lower, letter, number, symbol (or "none")."""
+        prefix, length, needs = (("ADMIN", 12, "upper,lower,number,symbol") if role == "admin"
+                                 else ("USER", 10, "letter,number"))
+        raw = os.environ.get(f"{prefix}_PASSWORD_NEEDS", "").strip().lower() or needs
+        picked = tuple(n for n in (x.strip() for x in raw.split(",")) if n in NEEDS)
+        return cls(_env_int(f"{prefix}_PASSWORD_MIN_LENGTH", length), picked)
+
+    def describe(self) -> list[str]:
+        return [f"At least {self.min_length} characters"] + [f"Include {NEEDS[n][0]}" for n in self.needs] + \
+               ["Not a common password, and not your email name"]
+
+    def summary(self) -> str:
+        return "; ".join(self.describe()) + "."
+
+    def check(self, password: str, email: str = "") -> None:
+        if len(password) > 200:
+            raise HTTPException(400, "That password is too long.")
+        missing = [NEEDS[n][0] for n in self.needs if not NEEDS[n][1](password)]
+        if len(password) < self.min_length or missing:
+            msg = f"Use a password of at least {self.min_length} characters"
+            if self.needs:
+                msg += " that includes " + _join([NEEDS[n][0] for n in self.needs])
+            raise HTTPException(400, msg + ".")
+        name = email.split("@")[0].lower()
+        if password.lower() in COMMON or (len(name) >= 4 and name in password.lower()):
+            raise HTTPException(400, "That password is too easy to guess. Avoid common passwords and your email name.")
+
+
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def user_email_domains() -> list[str]:
+    """USER_EMAIL_DOMAINS: optional comma list. When set, regular users must sign up with an email at one
+    of these domains (e.g. "gmail.com, mybiz.com"). The admin is never restricted."""
+    raw = os.environ.get("USER_EMAIL_DOMAINS", "")
+    return [d.strip().lower().lstrip("@") for d in raw.split(",") if d.strip()]
+
+
+def check_email_allowed(email: str, role: str) -> None:
+    domains = user_email_domains()
+    if role != "admin" and domains and email.rsplit("@", 1)[-1] not in domains:
+        raise HTTPException(400, "Sign-ups are limited to emails ending in " +
+                            _join(["@" + d for d in domains]) + ".")
 
 
 # --------------------------------------------------------------------------- passwords
@@ -69,11 +166,8 @@ def verify_password(password: str, stored: str) -> bool:
 _DUMMY_HASH = hash_password(secrets.token_hex(8))  # so unknown emails take as long as wrong passwords
 
 
-def check_new_password(password: str) -> None:
-    if len(password) < MIN_PASSWORD:
-        raise HTTPException(400, f"Use a password of at least {MIN_PASSWORD} characters.")
-    if len(password) > 200:
-        raise HTTPException(400, "That password is too long.")
+def check_new_password(password: str, role: str = "user", email: str = "") -> None:
+    PasswordRules.for_role(role).check(password, email)
 
 
 # --------------------------------------------------------------------------- accounts
@@ -83,7 +177,7 @@ def _now() -> datetime:
 
 
 def _user(row) -> User:
-    return User(row["id"], row["email"], row["business"], row["created_at"])
+    return User(row["id"], row["email"], row["business"], row["created_at"], row["role"])
 
 
 def user_count() -> int:
@@ -91,30 +185,43 @@ def user_count() -> int:
         return c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
 
+def admin_exists() -> bool:
+    with store._conn() as c:
+        return c.execute("SELECT 1 FROM users WHERE role = 'admin'").fetchone() is not None
+
+
+def role_for_new(email: str) -> str:
+    """The role a new account with this email would get."""
+    if admin_email():
+        return "admin" if email.strip().lower() == admin_email() else "user"
+    return "user" if user_count() else "admin"
+
+
 def signups_open() -> bool:
     return os.environ.get("ALLOW_SIGNUP", "on").strip().lower() not in ("off", "false", "0", "no")
 
 
 def create_user(email: str, password: str, business: str) -> tuple[User, int]:
-    """Create an account. The very first account also takes over any scans from before accounts
-    existed, so the original owner keeps their data. Returns the user and how many scans it claimed."""
+    """Create an account. The admin account also takes over any scans from before accounts existed,
+    so the site owner keeps their data. Returns the user and how many scans it claimed."""
     email = email.strip().lower()
     business = business.strip()[:80]
     if not EMAIL_RE.match(email) or len(email) > 254:
         raise HTTPException(400, "Enter a valid email address.")
     if not business:
         raise HTTPException(400, "Enter your business name.")
-    check_new_password(password)
-    user = User(uuid.uuid4().hex, email, business, _now().isoformat(timespec="seconds"))
+    role = role_for_new(email)
+    check_email_allowed(email, role)
+    check_new_password(password, role, email)
+    user = User(uuid.uuid4().hex, email, business, _now().isoformat(timespec="seconds"), role)
     pw = hash_password(password)
     with store._conn() as c:
         if c.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
             raise HTTPException(409, "An account with that email already exists. Try logging in.")
-        first = c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
-        c.execute("INSERT INTO users (id, email, business, password, created_at) VALUES (?,?,?,?,?)",
-                  (user.id, email, business, pw, user.created_at))
+        c.execute("INSERT INTO users (id, email, business, password, created_at, role) VALUES (?,?,?,?,?,?)",
+                  (user.id, email, business, pw, user.created_at, role))
         claimed = c.execute("UPDATE scans SET owner_id = ? WHERE owner_id IS NULL OR owner_id = ''",
-                            (user.id,)).rowcount if first else 0
+                            (user.id,)).rowcount if role == "admin" else 0
     return user, claimed
 
 
@@ -130,7 +237,7 @@ def authenticate(email: str, password: str) -> User | None:
 def change_password(user: User, current: str, new: str, keep_token: str | None) -> None:
     if not authenticate(user.email, current):
         raise HTTPException(400, "Your current password is not right.")
-    check_new_password(new)
+    check_new_password(new, user.role, user.email)
     with store._conn() as c:
         c.execute("UPDATE users SET password = ? WHERE id = ?", (hash_password(new), user.id))
         # log out every other device
@@ -154,6 +261,40 @@ def delete_user(user: User) -> list[str]:
         c.execute("DELETE FROM sessions WHERE user_id = ?", (user.id,))
         c.execute("DELETE FROM users WHERE id = ?", (user.id,))
     return ids
+
+
+# --------------------------------------------------------------------------- admin tools
+
+def list_users() -> list[dict]:
+    with store._conn() as c:
+        rows = c.execute("""SELECT u.id, u.email, u.business, u.created_at, u.role,
+                                   (SELECT COUNT(*) FROM scans s WHERE s.owner_id = u.id) AS scans
+                            FROM users u ORDER BY u.role = 'admin' DESC, u.created_at""").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_user(user_id: str) -> User | None:
+    with store._conn() as c:
+        row = c.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return _user(row) if row else None
+
+
+def temporary_password(role: str) -> str:
+    """A random password that meets the rules for `role`, e.g. "Kq7m-Xr2p-Bw9t-Hn4c!"."""
+    rules = PasswordRules.for_role(role)
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+    while True:
+        groups = ["".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(max(4, rules.min_length // 4 + 1))]
+        pw = "-".join(groups) + "!"
+        if all(NEEDS[n][1](pw) for n in rules.needs) and len(pw) >= rules.min_length:
+            return pw
+
+
+def set_password(user: User, password: str) -> None:
+    """Set a password without the old one (admin reset) and log the account out everywhere."""
+    with store._conn() as c:
+        c.execute("UPDATE users SET password = ? WHERE id = ?", (hash_password(password), user.id))
+        c.execute("DELETE FROM sessions WHERE user_id = ?", (user.id,))
 
 
 # --------------------------------------------------------------------------- sessions
@@ -196,6 +337,14 @@ def require_user(request: Request) -> User:
     user = current_user(request)
     if not user:
         raise HTTPException(401, "Please log in.")
+    return user
+
+
+def require_admin(request: Request) -> User:
+    """FastAPI dependency: the logged-in admin, or 403 for everyone else."""
+    user = require_user(request)
+    if not user.is_admin:
+        raise HTTPException(403, "Only the site admin can do that.")
     return user
 
 

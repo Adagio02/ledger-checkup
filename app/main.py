@@ -35,6 +35,7 @@ store.init()
 auth.init()
 
 CurrentUser = Annotated[auth.User, Depends(auth.require_user)]
+AdminUser = Annotated[auth.User, Depends(auth.require_admin)]
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -102,19 +103,25 @@ class LoginIn(BaseModel):
 
 
 def _me(user: auth.User) -> dict:
-    return {"email": user.email, "business": user.business, "created_at": user.created_at}
+    return {"email": user.email, "business": user.business, "created_at": user.created_at,
+            "is_admin": user.is_admin, "password_rules": auth.PasswordRules.for_role(user.role).describe()}
 
 
 @app.get("/auth/status")
 def auth_status(request: Request):
     user = auth.current_user(request)
-    return {"user": _me(user) if user else None, "signups_open": auth.signups_open() or auth.user_count() == 0,
-            "first_account": auth.user_count() == 0}
+    first = auth.user_count() == 0
+    out = {"user": _me(user) if user else None, "signups_open": auth.signups_open() or first,
+           "first_account": first, "password_rules": auth.PasswordRules.for_role("user").describe(),
+           "email_domains": auth.user_email_domains()}
+    if first:  # the site is still behind APP_PASSWORD at this point, so only the owner sees this
+        out["admin_password_rules"] = auth.PasswordRules.for_role("admin").describe()
+    return out
 
 
 @app.post("/auth/signup")
 def signup(body: SignupIn, request: Request):
-    if not auth.signups_open() and auth.user_count() > 0:
+    if not auth.signups_open() and auth.user_count() > 0 and auth.role_for_new(body.email) != "admin":
         raise HTTPException(403, "New sign-ups are closed right now.")
     ip = auth.client_ip(request)
     if auth.signups.blocked(ip):
@@ -183,6 +190,42 @@ def delete_account(body: DeleteAccountIn, user: CurrentUser):
     response = JSONResponse({"ok": True})
     response.delete_cookie(auth.COOKIE, path="/")
     return response
+
+
+# --------------------------------------------------------------------------- admin (site owner only)
+
+@app.get("/api/admin/users")
+def admin_users(admin: AdminUser):
+    return {"users": auth.list_users(),
+            "rules": {"admin": auth.PasswordRules.for_role("admin").describe(),
+                      "user": auth.PasswordRules.for_role("user").describe(),
+                      "email_domains": auth.user_email_domains(),
+                      "signups_open": auth.signups_open()}}
+
+
+def _other_user(user_id: str, admin: auth.User) -> auth.User:
+    target = auth.get_user(user_id)
+    if not target:
+        raise HTTPException(404, "Account not found")
+    if target.id == admin.id:
+        raise HTTPException(400, "Use Account settings to change your own account.")
+    return target
+
+
+@app.post("/api/admin/users/{user_id}/reset-password")
+def admin_reset_password(user_id: str, admin: AdminUser):
+    target = _other_user(user_id, admin)
+    password = auth.temporary_password(target.role)
+    auth.set_password(target, password)
+    return {"email": target.email, "temporary_password": password}
+
+
+@app.delete("/api/admin/users/{user_id}")
+def admin_delete_user(user_id: str, admin: AdminUser):
+    target = _other_user(user_id, admin)
+    for scan_id in auth.delete_user(target):
+        rc.delete_images(scan_id)
+    return {"ok": True, "email": target.email}
 
 
 # --------------------------------------------------------------------------- scans (always filtered by account)

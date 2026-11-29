@@ -19,7 +19,7 @@ def app(tmp_path, monkeypatch):
     return main.app
 
 
-def signup(app, email, business="Biz", password="password123"):
+def signup(app, email, business="Biz", password="Str0ng-Pass!word"):
     c = TestClient(app)
     r = c.post("/auth/signup", json={"email": email, "password": password, "business": business})
     assert r.status_code == 200, r.text
@@ -65,7 +65,7 @@ def test_businesses_never_see_each_others_data(app):
 
 
 def test_first_account_claims_existing_data(tmp_path, monkeypatch):
-    """Scans saved before accounts existed go to the first account; later accounts start empty."""
+    """Scans saved before accounts existed go to the admin (first) account; later accounts start empty."""
     db = tmp_path / "old.db"
     conn = sqlite3.connect(db)
     conn.execute("CREATE TABLE scans (id TEXT PRIMARY KEY, name TEXT, created_at TEXT, dataset TEXT, "
@@ -82,7 +82,7 @@ def test_first_account_claims_existing_data(tmp_path, monkeypatch):
     importlib.reload(main)
 
     owner = TestClient(main.app)
-    r = owner.post("/auth/signup", json={"email": "owner@example.com", "password": "password123", "business": "F"})
+    r = owner.post("/auth/signup", json={"email": "owner@example.com", "password": "Str0ng-Pass!word", "business": "F"})
     assert r.json()["claimed_scans"] == 1
     assert [s["id"] for s in owner.get("/api/scans").json()] == ["old1"]
     assert owner.get("/api/scans/old1").status_code == 200
@@ -93,11 +93,11 @@ def test_first_account_claims_existing_data(tmp_path, monkeypatch):
 
 
 def test_login_logout_and_bad_passwords(app):
-    signup(app, "carol@example.com", password="password123")
+    signup(app, "carol@example.com", password="Str0ng-Pass!word")
     c = TestClient(app)
     assert c.post("/auth/login", json={"email": "carol@example.com", "password": "nope"}).status_code == 401
     assert c.post("/auth/login", json={"email": "nobody@example.com", "password": "x"}).status_code == 401
-    r = c.post("/auth/login", json={"email": "CAROL@example.com ", "password": "password123"})
+    r = c.post("/auth/login", json={"email": "CAROL@example.com ", "password": "Str0ng-Pass!word"})
     assert r.status_code == 200
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
@@ -108,52 +108,52 @@ def test_login_logout_and_bad_passwords(app):
 
 def test_signup_validation(app):
     c = TestClient(app)
-    bad = [{"email": "not-an-email", "password": "password123", "business": "B"},
+    bad = [{"email": "not-an-email", "password": "Str0ng-Pass!word", "business": "B"},
            {"email": "a@example.com", "password": "short", "business": "B"},
-           {"email": "a@example.com", "password": "password123", "business": "  "}]
+           {"email": "a@example.com", "password": "Str0ng-Pass!word", "business": "  "}]
     for body in bad:
         assert c.post("/auth/signup", json=body).status_code == 400
     signup(app, "dup@example.com")
-    assert c.post("/auth/signup", json={"email": "Dup@Example.com", "password": "password123",
+    assert c.post("/auth/signup", json={"email": "Dup@Example.com", "password": "Str0ng-Pass!word",
                                         "business": "B"}).status_code == 409
 
 
 def test_passwords_are_hashed_not_stored(app, tmp_path):
-    signup(app, "dan@example.com", password="my secret pw")
+    signup(app, "dan@example.com", password="My secret pw 9!")
     rows = sqlite3.connect(tmp_path / "test.db").execute("SELECT password FROM users").fetchall()
-    assert rows[0][0].startswith("scrypt$") and "my secret pw" not in rows[0][0]
+    assert rows[0][0].startswith("scrypt$") and "My secret pw 9!" not in rows[0][0]
     tokens = sqlite3.connect(tmp_path / "test.db").execute("SELECT token_hash FROM sessions").fetchall()
     assert all(len(t[0]) == 64 for t in tokens)  # only SHA-256 of the cookie is kept
 
 
 def test_too_many_wrong_passwords_are_blocked(app):
-    signup(app, "erin@example.com", password="password123")
+    signup(app, "erin@example.com", password="Str0ng-Pass!word")
     c = TestClient(app)
     for _ in range(10):
         c.post("/auth/login", json={"email": "erin@example.com", "password": "wrong"})
-    r = c.post("/auth/login", json={"email": "erin@example.com", "password": "password123"})
+    r = c.post("/auth/login", json={"email": "erin@example.com", "password": "Str0ng-Pass!word"})
     assert r.status_code == 429
 
 
 def test_change_password_logs_out_other_devices(app):
-    phone = signup(app, "fay@example.com", password="password123")
+    phone = signup(app, "fay@example.com", password="Str0ng-Pass!word")
     laptop = TestClient(app)
-    laptop.post("/auth/login", json={"email": "fay@example.com", "password": "password123"})
-    assert phone.post("/auth/password", json={"current": "wrong", "new": "brand new pw"}).status_code == 400
-    assert phone.post("/auth/password", json={"current": "password123", "new": "brand new pw"}).status_code == 200
+    laptop.post("/auth/login", json={"email": "fay@example.com", "password": "Str0ng-Pass!word"})
+    assert phone.post("/auth/password", json={"current": "wrong", "new": "Brand new pw 9!"}).status_code == 400
+    assert phone.post("/auth/password", json={"current": "Str0ng-Pass!word", "new": "Brand new pw 9!"}).status_code == 200
     assert phone.get("/api/scans").status_code == 200
     assert laptop.get("/api/scans").status_code == 401
     assert TestClient(app).post("/auth/login", json={"email": "fay@example.com",
-                                                     "password": "brand new pw"}).status_code == 200
+                                                     "password": "Brand new pw 9!"}).status_code == 200
 
 
 def test_delete_account_removes_data(app):
-    c = signup(app, "gus@example.com", password="password123")
+    c = signup(app, "gus@example.com", password="Str0ng-Pass!word")
     sid = c.post("/api/scans/sample").json()["id"]
     assert c.post("/auth/delete-account", json={"password": "wrong"}).status_code == 400
-    assert c.post("/auth/delete-account", json={"password": "password123"}).status_code == 200
+    assert c.post("/auth/delete-account", json={"password": "Str0ng-Pass!word"}).status_code == 200
     assert c.get("/api/scans").status_code == 401
-    again = signup(app, "gus@example.com", password="password123")
+    again = signup(app, "gus@example.com", password="Str0ng-Pass!word")
     assert again.get("/api/scans").json() == [] and again.get(f"/api/scans/{sid}").status_code == 404
 
 
@@ -167,6 +167,6 @@ def test_cross_site_requests_are_blocked(app):
 def test_signups_can_be_closed(app, monkeypatch):
     signup(app, "owner@example.com")
     monkeypatch.setenv("ALLOW_SIGNUP", "off")
-    r = TestClient(app).post("/auth/signup", json={"email": "x@example.com", "password": "password123",
+    r = TestClient(app).post("/auth/signup", json={"email": "x@example.com", "password": "Str0ng-Pass!word",
                                                    "business": "X"})
     assert r.status_code == 403

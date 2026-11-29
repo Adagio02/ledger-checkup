@@ -14,7 +14,7 @@ def client(tmp_path, monkeypatch):
     importlib.reload(store)
     importlib.reload(main)
     c = TestClient(main.app)
-    assert c.post("/auth/signup", json={"email": "owner@example.com", "password": "correct horse",
+    assert c.post("/auth/signup", json={"email": "owner@example.com", "password": "Correct-horse 7",
                                         "business": "Test Co"}).status_code == 200
     return c
 
@@ -73,7 +73,7 @@ def test_shared_password_guards_site_until_first_account(tmp_path, monkeypatch):
     assert client.get("/health").status_code == 200
     basic = {"Authorization": "Basic " + base64.b64encode(b"owner:s3cret").decode()}
     r = client.post("/auth/signup", headers=basic,
-                    json={"email": "me@example.com", "password": "long enough", "business": "Mine"})
+                    json={"email": "me@example.com", "password": "Long-enough 7", "business": "Mine"})
     assert r.status_code == 200
     # Once an account exists, the shared password is no longer needed: people sign up and log in instead.
     fresh = TestClient(main.app)

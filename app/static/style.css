@@ -229,3 +229,14 @@ table.list th.right, table.list td.right { text-align: right; }
 #accountDialog { width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
 #accountDialog .account-form { min-width: 0; }
 .account-form .ok:empty, .account-form .error:empty { display: none; }
+
+/* Password rules and admin page */
+.hint, .account-form .hint { display: block; font-weight: 400; color: var(--text-secondary); font-size: .8rem; margin-top: .25rem; }
+ul.rules { margin: .2rem 0 0; padding-left: 1.1rem; }
+ul.rules li { margin: .05rem 0; }
+.admin-panel { max-width: 760px; }
+.admin-panel .table-wrap { overflow-x: auto; }
+.admin-panel .nowrap { white-space: nowrap; }
+.admin-panel .badge { background: var(--bg); border: 1px solid var(--border); }
+.admin-panel .temp-pw { font-size: 1rem; user-select: all; overflow-wrap: anywhere; }
+.btn.small { padding: .2rem .55rem; font-size: .8rem; }

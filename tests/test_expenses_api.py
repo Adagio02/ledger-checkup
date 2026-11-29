@@ -22,7 +22,7 @@ def client(tmp_path, monkeypatch):
                 "category": "Office Supplies", "payment": "Card"}, "ai"
     monkeypatch.setattr(receipts, "read_receipt", fake_read)
     c = TestClient(main.app)
-    assert c.post("/auth/signup", json={"email": "owner@example.com", "password": "correct horse",
+    assert c.post("/auth/signup", json={"email": "owner@example.com", "password": "Correct-horse 7",
                                         "business": "Test Co"}).status_code == 200
     return c
 

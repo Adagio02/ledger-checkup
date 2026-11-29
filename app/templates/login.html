@@ -18,17 +18,19 @@
       <button class="auth-tab" data-mode="signup" role="tab" type="button">Create account</button>
     </div>
 
-    <p id="firstNote" class="note hidden">This is the first account on this site. It becomes the owner
-      account and keeps every scan, receipt and closed month that's already here.</p>
+    <p id="firstNote" class="note hidden">This is the first account on this site. Use the site owner's email:
+      that account becomes the <strong>admin</strong> and keeps every scan, receipt and closed month that's
+      already here. Everyone who signs up after this is a regular user.</p>
 
     <form id="authForm" novalidate>
       <label class="signup-only hidden">Business name
         <input name="business" maxlength="80" autocomplete="organization"></label>
       <label>Email
-        <input name="email" type="email" required autocomplete="email"></label>
+        <input name="email" type="email" required autocomplete="email">
+        <span class="hint signup-only hidden" id="emailHint"></span></label>
       <label>Password
         <input name="password" type="password" required minlength="8" autocomplete="current-password">
-        <span class="hint signup-only hidden">At least 8 characters.</span></label>
+        <span class="hint signup-only hidden" id="pwHint">Password rules:<ul id="pwRules" class="rules"></ul></span></label>
       <button class="btn primary" type="submit" id="submitBtn">Log in</button>
       <p id="authError" class="error" role="alert"></p>
     </form>
@@ -54,6 +56,10 @@ document.querySelectorAll(".auth-tab").forEach((t) => (t.onclick = () => setMode
 
 fetch("/auth/status").then((r) => r.json()).then((s) => {
   if (s.user) location.replace("/");
+  const rules = s.first_account ? s.admin_password_rules : s.password_rules;
+  document.getElementById("pwRules").innerHTML = (rules || []).map((r) => `<li>${r.replace(/[&<>]/g, "")}</li>`).join("");
+  if (s.email_domains?.length && !s.first_account)
+    document.getElementById("emailHint").textContent = "Use an email ending in " + s.email_domains.map((d) => "@" + d).join(" or ") + ".";
   if (s.first_account) { document.getElementById("firstNote").classList.remove("hidden"); setMode("signup"); }
   if (!s.signups_open) document.querySelector('[data-mode="signup"]').classList.add("hidden");
   else if (location.hash === "#signup") setMode("signup");

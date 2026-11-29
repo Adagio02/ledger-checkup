@@ -19,6 +19,7 @@
       <summary class="btn" title="Your account"><span id="accountName">Account</span></summary>
       <div class="menu">
         <div class="who" id="accountEmail"></div>
+        <button type="button" id="adminBtn" class="hidden">Admin: all accounts</button>
         <button type="button" id="accountSettingsBtn">Account settings</button>
         <button type="button" id="logoutBtn">Log out</button>
       </div>
@@ -206,7 +207,8 @@
     <form id="passwordForm" method="dialog">
       <fieldset><legend>Change password</legend>
         <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
-        <label>New password <input name="new" type="password" minlength="8" autocomplete="new-password" required></label>
+        <label>New password <input name="new" type="password" minlength="8" autocomplete="new-password" required>
+          <span class="hint">Password rules:<ul id="myPwRules" class="rules"></ul></span></label>
         <div class="row"><button class="btn" type="submit">Change password</button></div>
         <p class="ok" id="passwordMsg" role="status"></p>
       </fieldset>
@@ -220,6 +222,23 @@
     </form>
     <p class="error" id="accountError" role="alert"></p>
     <div class="row dialog-actions"><button class="btn" type="button" id="accountCloseBtn">Close</button></div>
+  </div>
+</dialog>
+
+<dialog id="adminDialog" class="dialog">
+  <div class="account-form admin-panel">
+    <h2>Admin: all accounts</h2>
+    <p class="muted small">Only you can see this page. Regular users only ever see their own books.</p>
+    <div class="table-wrap"><table class="list">
+      <thead><tr><th>Business</th><th>Email</th><th>Joined</th><th class="right">Scans</th><th></th></tr></thead>
+      <tbody id="adminUsers"></tbody>
+    </table></div>
+    <p class="ok" id="adminMsg" role="status"></p>
+    <p class="error" id="adminError" role="alert"></p>
+    <h3>Current rules</h3>
+    <div id="adminRules" class="small"></div>
+    <p class="muted tiny">To change the rules, see "Admin and password rules" in docs/REDEPLOY.md.</p>
+    <div class="row dialog-actions"><button class="btn" type="button" id="adminCloseBtn">Close</button></div>
   </div>
 </dialog>
 

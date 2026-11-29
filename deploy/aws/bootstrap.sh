@@ -5,7 +5,8 @@
 #
 # Settings (all optional, via environment variables):
 #   AWS_REGION       region holding the SSM parameters (default: the instance's region)
-#   PARAM_PREFIX     SSM path for APP_PASSWORD / LLM_API_KEY / VISION_MODEL / RECEIPT_AI / ALLOW_SIGNUP (default: /ledger-checkup)
+#   PARAM_PREFIX     SSM path for APP_PASSWORD / LLM_API_KEY / VISION_MODEL / RECEIPT_AI / ALLOW_SIGNUP /
+#                    ADMIN_EMAIL / password and email rules (default: /ledger-checkup)
 #   DOMAIN           domain for automatic HTTPS (default: none, plain HTTP on port 80)
 set -euxo pipefail
 exec > >(tee -a /var/log/ledger-checkup-bootstrap.log) 2>&1
@@ -64,10 +65,17 @@ LLM_MODEL=${LLM_MODEL_VALUE:-llama-3.3-70b-versatile}
 VISION_MODEL=$(get VISION_MODEL)
 RECEIPT_AI=$(get RECEIPT_AI)
 ALLOW_SIGNUP=$(get ALLOW_SIGNUP)
+ADMIN_EMAIL=$(get ADMIN_EMAIL)
+ADMIN_PASSWORD_MIN_LENGTH=$(get ADMIN_PASSWORD_MIN_LENGTH)
+ADMIN_PASSWORD_NEEDS=$(get ADMIN_PASSWORD_NEEDS)
+USER_PASSWORD_MIN_LENGTH=$(get USER_PASSWORD_MIN_LENGTH)
+USER_PASSWORD_NEEDS=$(get USER_PASSWORD_NEEDS)
+USER_EMAIL_DOMAINS=$(get USER_EMAIL_DOMAINS)
 DB_PATH=/app/data/ledger_checkup.db
 EOF
 umask 022
 grep -q '^APP_PASSWORD=.\+' .env || echo "WARNING: no APP_PASSWORD found in SSM at $PARAM_PREFIX/APP_PASSWORD; anyone can create the first (owner) account"
+grep -q '^ADMIN_EMAIL=.\+' .env || echo "NOTE: no ADMIN_EMAIL in SSM at $PARAM_PREFIX/ADMIN_EMAIL; the first account created is the admin"
 mkdir -p data && chown 1000:1000 data
 
 export DOMAIN="${DOMAIN:-:80}"

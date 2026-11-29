@@ -137,8 +137,13 @@ cd ledger-checkup && git pull
   receipts and reports (every query is filtered by account). Passwords are hashed with scrypt; sessions are
   random tokens in an HttpOnly, SameSite=Lax cookie, stored only as SHA-256 hashes. Wrong-password and sign-up
   attempts are rate limited, and changes from other sites are refused.
-- `APP_PASSWORD` (HTTP Basic auth) guards the whole site until the first account exists. That first account becomes
-  the owner and takes over any scans saved before accounts existed. Set `ALLOW_SIGNUP=off` to close sign-ups.
+- `APP_PASSWORD` (HTTP Basic auth) guards the whole site until the first account exists. Set `ALLOW_SIGNUP=off` to close sign-ups.
+- **Admin role.** The account whose email matches `ADMIN_EMAIL` (or the first account, if unset) is the site admin:
+  it takes over any scans saved before accounts existed and gets an admin page listing every account, with
+  password reset and delete. Everyone else is a regular user. Admins and regular users have separate password
+  rules (`ADMIN_PASSWORD_MIN_LENGTH` / `ADMIN_PASSWORD_NEEDS` vs `USER_PASSWORD_MIN_LENGTH` / `USER_PASSWORD_NEEDS`;
+  defaults 12 with upper+lower+number+symbol vs 10 with letter+number), plus an optional `USER_EMAIL_DOMAINS`
+  allow-list for regular sign-ups. Common passwords and passwords containing the email name are refused.
 - Reset a forgotten password on the server: `docker compose exec app python -m app.reset_password email 'new password'`.
 - Uploaded books and the database stay on the server (`data/` is git-ignored).
 - Restrict `AllowedCidr` to your own IP for extra protection.

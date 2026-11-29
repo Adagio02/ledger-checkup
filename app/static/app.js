@@ -26,8 +26,10 @@ const jsonOpts = (method, data) => ({ method, headers: { "Content-Type": "applic
 
 function showAccount(user) {
   state.user = user;
-  $("#accountName").textContent = user.business;
-  $("#accountEmail").textContent = user.email;
+  $("#accountName").textContent = user.business + (user.is_admin ? " (admin)" : "");
+  $("#accountEmail").textContent = user.email + (user.is_admin ? " · site admin" : "");
+  $("#adminBtn").classList.toggle("hidden", !user.is_admin);
+  $("#myPwRules").innerHTML = (user.password_rules || []).map((r) => `<li>${esc(r)}</li>`).join("");
   const nameInput = document.querySelector("#uploadForm [name=name]");
   if (nameInput && nameInput.value === "My business") nameInput.value = user.business;
 }
@@ -68,6 +70,47 @@ function setupAccount() {
     } catch (err) { fail(err); }
   };
   document.addEventListener("click", (e) => { if (!e.target.closest("#accountMenu")) $("#accountMenu").open = false; });
+  setupAdmin();
+}
+
+function setupAdmin() {
+  const dlg = $("#adminDialog");
+  const list = (items) => `<ul class="rules">${items.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>`;
+  async function load() {
+    const r = await api("/api/admin/users");
+    $("#adminUsers").innerHTML = r.users.map((u) => `<tr>
+      <td>${esc(u.business)}${u.role === "admin" ? ' <span class="badge">admin</span>' : ""}</td>
+      <td>${esc(u.email)}</td><td>${esc(u.created_at.slice(0, 10))}</td><td class="right">${u.scans}</td>
+      <td class="right nowrap">${u.role === "admin" ? "" : `<button class="btn small" data-reset="${esc(u.id)}" data-email="${esc(u.email)}">Reset password</button>
+        <button class="btn small danger" data-delete="${esc(u.id)}" data-email="${esc(u.email)}">Delete</button>`}</td></tr>`).join("");
+    const k = r.rules;
+    $("#adminRules").innerHTML = `<p><strong>Your password (admin):</strong></p>${list(k.admin)}
+      <p><strong>Everyone else (regular users):</strong></p>${list(k.user)}
+      <p><strong>Who can sign up:</strong> ${k.signups_open ? "anyone" : "nobody (sign-ups are closed)"}${
+        k.email_domains.length ? ", only with emails ending in " + k.email_domains.map((d) => "@" + esc(d)).join(" or ") : ""}.</p>`;
+  }
+  $("#adminBtn").onclick = async () => {
+    $("#accountMenu").open = false; $("#adminMsg").textContent = ""; $("#adminError").textContent = "";
+    dlg.showModal();
+    try { await load(); } catch (err) { $("#adminError").textContent = err.message; }
+  };
+  $("#adminCloseBtn").onclick = () => dlg.close();
+  $("#adminUsers").onclick = async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    $("#adminMsg").textContent = ""; $("#adminError").textContent = "";
+    try {
+      if (b.dataset.reset) {
+        if (!confirm(`Give ${b.dataset.email} a new temporary password? They will be logged out.`)) return;
+        const r = await api(`/api/admin/users/${b.dataset.reset}/reset-password`, { method: "POST" });
+        $("#adminMsg").innerHTML = `New temporary password for ${esc(r.email)}:<br><code class="temp-pw">${esc(r.temporary_password)}</code><br>Send it to them and ask them to change it under Account settings.`;
+      } else if (b.dataset.delete) {
+        if (!confirm(`Permanently delete ${b.dataset.email} and all of their books? This can't be undone.`)) return;
+        await api(`/api/admin/users/${b.dataset.delete}`, { method: "DELETE" });
+        $("#adminMsg").textContent = `Deleted ${b.dataset.email}.`;
+        await load();
+      }
+    } catch (err) { $("#adminError").textContent = err.message; }
+  };
 }
 
 // ---------------------------------------------------------------- navigation
